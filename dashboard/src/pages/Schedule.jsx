@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Clock, Loader2, Save } from 'lucide-react';
+import ActivePolicyBanner from '../components/ActivePolicyBanner';
 import { apiClient } from '../services/apiClient';
 
 const DAY_NAMES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
@@ -29,6 +30,8 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
 
   const [savingQuotas, setSavingQuotas] = useState(false);
   const [savingMatrix, setSavingMatrix] = useState(false);
+  const [dirtyQuotas, setDirtyQuotas] = useState(false);
+  const [dirtyMatrix, setDirtyMatrix] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
   useEffect(() => {
@@ -39,6 +42,8 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
     setGamesMin(activeChild.schedule.groupLimits.gamesMin);
     setEntertainmentMin(activeChild.schedule.groupLimits.entertainmentMin);
     setMatrix(activeChild.schedule.matrix);
+    setDirtyQuotas(false);
+    setDirtyMatrix(false);
     setFeedback(null);
   }, [activeChild]);
 
@@ -54,6 +59,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
   );
 
   const updateCell = (dayIdx, slotIdx, nextVal) => {
+    setDirtyMatrix(true);
     setMatrix((prev) =>
       prev.map((row, rIdx) =>
         rIdx === dayIdx ? row.map((cell, cIdx) => (cIdx === slotIdx ? nextVal : cell)) : row
@@ -75,6 +81,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
   };
 
   const toggleDayRow = (dayIdx) => {
+    setDirtyMatrix(true);
     const hasZero = matrix[dayIdx].some((v) => v === 0);
     const targetVal = hasZero ? 1 : 0;
     setMatrix((prev) =>
@@ -83,6 +90,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
   };
 
   const applyPreset = (preset) => {
+    setDirtyMatrix(true);
     setMatrix(
       Array.from({ length: 7 }, (_, day) =>
         Array.from({ length: 48 }, (__, slot) => {
@@ -102,7 +110,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
     setSavingQuotas(true);
     setFeedback(null);
     try {
-      const res = await apiClient.saveScheduleQuotas(activeChild.id, activeDevice.id, {
+      const res = await apiClient.saveScheduleQuotas(activeChild.id, activeDevice?.id || '', {
         weekdayLimitMin: Number(weekdayLimitMin),
         weekendLimitMin: Number(weekendLimitMin),
         groupLimits: {
@@ -113,6 +121,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
         },
       });
       if (res.state) onStateChange(res.state);
+      setDirtyQuotas(false);
       setFeedback({
         title: 'Đã lưu hạn mức thời gian',
         detail: `Ngày thường ${weekdayLimitMin}p · Cuối tuần ${weekendLimitMin}p · Trò chơi ${gamesMin}p · Giải trí ${entertainmentMin}p.`,
@@ -129,8 +138,9 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
     setSavingMatrix(true);
     setFeedback(null);
     try {
-      const res = await apiClient.saveScheduleMatrix(activeChild.id, activeDevice.id, matrix);
+      const res = await apiClient.saveScheduleMatrix(activeChild.id, activeDevice?.id || '', matrix);
       if (res.state) onStateChange(res.state);
+      setDirtyMatrix(false);
       setFeedback({
         title: 'Đã lưu ma trận lịch tuần 7×48',
         detail: `Tổng cộng ${res.totalSlots} khung 30 phút được phép dùng (${(res.totalSlots * 0.5).toFixed(1)} giờ/tuần).`,
@@ -160,6 +170,9 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
           Cảnh báo trước 10p · 5p · 1p (+60s ân hạn)
         </span>
       </div>
+
+      {/* Active Policy Banner (B.5) */}
+      <ActivePolicyBanner activeChild={activeChild} activeDevice={activeDevice} compact />
 
       {/* Feedback Banner */}
       {feedback && (
@@ -211,7 +224,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                   max={720}
                   step={5}
                   value={weekdayLimitMin}
-                  onChange={(e) => setWeekdayLimitMin(e.target.value)}
+                  onChange={(e) => {
+                    setWeekdayLimitMin(e.target.value);
+                    setDirtyQuotas(true);
+                  }}
                   className="w-32 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
                 <span className="text-sm text-slate-600">phút / ngày</span>
@@ -232,7 +248,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                   max={720}
                   step={5}
                   value={weekendLimitMin}
-                  onChange={(e) => setWeekendLimitMin(e.target.value)}
+                  onChange={(e) => {
+                    setWeekendLimitMin(e.target.value);
+                    setDirtyQuotas(true);
+                  }}
                   className="w-32 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
                 <span className="text-sm text-slate-600">phút / ngày</span>
@@ -252,7 +271,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                     <input
                       type="checkbox"
                       checked={studyUnlimited}
-                      onChange={(e) => setStudyUnlimited(e.target.checked)}
+                      onChange={(e) => {
+                        setStudyUnlimited(e.target.checked);
+                        setDirtyQuotas(true);
+                      }}
                       className="rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500"
                     />
                     Không giới hạn
@@ -266,7 +288,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                     step={5}
                     disabled={studyUnlimited}
                     value={studyMin}
-                    onChange={(e) => setStudyMin(e.target.value)}
+                    onChange={(e) => {
+                      setStudyMin(e.target.value);
+                      setDirtyQuotas(true);
+                    }}
                     className="w-28 rounded-xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400 px-3 py-1.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <span className="text-xs text-slate-600">phút / ngày</span>
@@ -283,7 +308,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                     max={360}
                     step={5}
                     value={gamesMin}
-                    onChange={(e) => setGamesMin(e.target.value)}
+                    onChange={(e) => {
+                      setGamesMin(e.target.value);
+                      setDirtyQuotas(true);
+                    }}
                     className="w-28 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
                   <span className="text-xs text-slate-600">phút / ngày</span>
@@ -300,7 +328,10 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                     max={360}
                     step={5}
                     value={entertainmentMin}
-                    onChange={(e) => setEntertainmentMin(e.target.value)}
+                    onChange={(e) => {
+                      setEntertainmentMin(e.target.value);
+                      setDirtyQuotas(true);
+                    }}
                     className="w-28 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                   <span className="text-xs text-slate-600">phút / ngày</span>
@@ -309,7 +340,12 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
             </div>
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex items-center justify-end gap-3">
+            {dirtyQuotas && (
+              <span className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                Có thay đổi chưa lưu
+              </span>
+            )}
             <button
               type="submit"
               disabled={savingQuotas}
@@ -440,11 +476,18 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-          <div className="text-xs text-slate-500">
-            Tổng khung giờ cho phép trong tuần:{' '}
-            <strong className="text-slate-800">
-              {allowedSlotsCount} khung ({(allowedSlotsCount * 0.5).toFixed(1).replace('.0', '')} giờ/tuần)
-            </strong>
+          <div className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+            <span>
+              Tổng khung giờ cho phép trong tuần:{' '}
+              <strong className="text-slate-800">
+                {allowedSlotsCount} khung ({(allowedSlotsCount * 0.5).toFixed(1).replace('.0', '')} giờ/tuần)
+              </strong>
+            </span>
+            {dirtyMatrix && (
+              <span className="text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg">
+                Ma trận chưa lưu
+              </span>
+            )}
           </div>
           <button
             type="button"

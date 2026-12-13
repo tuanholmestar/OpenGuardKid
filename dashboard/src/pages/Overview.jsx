@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Clock,
+  Laptop,
   Loader2,
   Lock,
   MessageSquare,
@@ -14,9 +15,15 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import ActivePolicyBanner from '../components/ActivePolicyBanner';
 import { apiClient } from '../services/apiClient';
 
-export default function Overview({ activeChild, activeDevice, onStateChange }) {
+export default function Overview({
+  activeChild,
+  activeDevice,
+  onOpenPairingModal,
+  onStateChange,
+}) {
   const [deviceStatus, setDeviceStatus] = useState(activeDevice);
   const [syncingStatus, setSyncingStatus] = useState(false);
 
@@ -33,6 +40,7 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
 
   // Tự động cập nhật trạng thái thiết bị mỗi 10 giây
   useEffect(() => {
+    if (!activeDevice?.id) return undefined;
     let cancelled = false;
     const pollStatus = async () => {
       try {
@@ -50,19 +58,28 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [activeChild.id, activeDevice.id]);
+  }, [activeChild.id, activeDevice?.id]);
 
   const handleManualRefresh = async () => {
+    if (!activeDevice?.id) return;
     setSyncingStatus(true);
     try {
       const latest = await apiClient.getDeviceStatus(activeChild.id, activeDevice.id);
       if (latest) setDeviceStatus(latest);
+    } catch (err) {
+      setCommandFeedback({
+        tone: 'rose',
+        title: 'Không làm mới được trạng thái thiết bị',
+        detail: err.message || 'Vui lòng kiểm tra kết nối máy chủ.',
+        time: new Date().toLocaleTimeString('vi-VN'),
+      });
     } finally {
       setSyncingStatus(false);
     }
   };
 
   const handleEmergencyCommand = async (command) => {
+    if (!activeDevice?.id) return;
     setCommandLoading(command);
     setCommandFeedback(null);
     try {
@@ -146,6 +163,29 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
       {/* Top Grid: Device Status + Today Screen Time */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Card 1: Device Status (Auto-refresh 10s) */}
+        {!deviceStatus ? (
+          <section className="bg-white border border-dashed border-slate-300 rounded-xl shadow-sm p-6 flex flex-col items-center justify-center text-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+              <Laptop className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                {activeChild.name} chưa có thiết bị Windows nào
+              </h2>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                Tạo mã ghép 8 ký tự có hạn 10 phút để kết nối OGK-Agent trên máy tính của con.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenPairingModal?.(activeChild.id)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold"
+            >
+              <Plus className="w-4 h-4" />
+              Ghép thiết bị mới
+            </button>
+          </section>
+        ) : (
         <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -227,6 +267,7 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
             <span className="font-mono">{deviceStatus.ipAddress}</span>
           </div>
         </section>
+        )}
 
         {/* Card 2: Today's Screen Time */}
         <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 flex flex-col justify-between gap-4">
@@ -320,7 +361,7 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
               Theo nguyên tắc NT6, khóa máy không bao giờ chặn cuộc gọi khẩn cấp của hệ điều hành hoặc cổng trường học.
             </p>
           </div>
-          {deviceStatus.isLocked && (
+          {deviceStatus?.isLocked && (
             <button
               type="button"
               disabled={commandLoading !== null}
@@ -341,19 +382,20 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
             id="quick-lock-msg"
             type="text"
             maxLength={160}
+            disabled={!deviceStatus}
             value={quickMessage}
             onChange={(e) => setQuickMessage(e.target.value)}
             placeholder="VD: Đến giờ ăn tối rồi, con lưu bài và nghỉ ngơi nhé!"
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white disabled:opacity-50 px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
-            disabled={commandLoading !== null}
+            disabled={!deviceStatus || commandLoading !== null}
             onClick={() => handleEmergencyCommand('lock')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-semibold shadow-sm transition-colors"
           >
             {commandLoading === 'lock' ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -365,9 +407,9 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
 
           <button
             type="button"
-            disabled={commandLoading !== null}
+            disabled={!deviceStatus || commandLoading !== null}
             onClick={() => handleEmergencyCommand('bonus_15m')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold shadow-sm transition-colors"
           >
             {commandLoading === 'bonus_15m' ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -379,9 +421,9 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
 
           <button
             type="button"
-            disabled={commandLoading !== null}
+            disabled={!deviceStatus || commandLoading !== null}
             onClick={() => handleEmergencyCommand('pause_2h')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold shadow-sm transition-colors"
           >
             {commandLoading === 'pause_2h' ? (
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -411,6 +453,9 @@ export default function Overview({ activeChild, activeDevice, onStateChange }) {
           </div>
         )}
       </section>
+
+      {/* Active Policy Banner (B.5) */}
+      <ActivePolicyBanner activeChild={activeChild} activeDevice={deviceStatus} />
 
       {/* Child Requests Inbox (NT3) */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">

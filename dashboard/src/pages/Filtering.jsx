@@ -1,13 +1,19 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   Copy,
+  Globe,
+  Loader2,
   Lock,
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
+import ActivePolicyBanner from '../components/ActivePolicyBanner';
 import { apiClient } from '../services/apiClient';
 
 function ToggleSwitch({ checked, onChange, disabled, label, danger = false }) {
@@ -47,6 +53,19 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const [copiedId, setCopiedId] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
+  const [banner, setBanner] = useState(null);
+
+  // Danh sách tên miền tùy chỉnh (Website được phép / chặn)
+  const [domainInput, setDomainInput] = useState('');
+  const [domainMode, setDomainMode] = useState('block');
+  const [domainNote, setDomainNote] = useState('');
+  const [domainFilter, setDomainFilter] = useState('all');
+  const [addingDomain, setAddingDomain] = useState(false);
+
+  const customDomains = activeChild.customDomains || [];
+  const filteredDomains = customDomains.filter((d) =>
+    domainFilter === 'all' ? true : d.mode === domainFilter
+  );
 
   const filteredApps = activeChild.apps.filter((app) => {
     const q = searchQuery.trim().toLowerCase();
@@ -82,7 +101,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
     setFormError('');
     setSubmittingApp(true);
     try {
-      const res = await apiClient.addApp(activeChild.id, activeDevice.id, {
+      const res = await apiClient.addApp(activeChild.id, activeDevice?.id || '', {
         name: appName,
         processName,
         sha256,
@@ -90,6 +109,10 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
         blocked: appBlocked,
       });
       if (res.state) onStateChange(res.state);
+      setBanner({
+        tone: 'success',
+        text: `Đã thêm ứng dụng ${appName.trim()} vào chính sách (đối chiếu SHA-256).`,
+      });
       setAppName('');
       setProcessName('');
       setSha256('');
@@ -105,9 +128,26 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const handleToggleApp = async (appId) => {
     setBusyKey(`app-${appId}`);
+    setBanner(null);
     try {
-      const res = await apiClient.toggleApp(activeChild.id, activeDevice.id, appId);
+      const res = await apiClient.toggleApp(activeChild.id, activeDevice?.id || '', appId);
       if (res.state) onStateChange(res.state);
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể cập nhật trạng thái ứng dụng.' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteApp = async (app) => {
+    setBusyKey(`del-app-${app.id}`);
+    setBanner(null);
+    try {
+      const res = await apiClient.deleteApp(activeChild.id, activeDevice?.id || '', app.id);
+      if (res.state) onStateChange(res.state);
+      setBanner({ tone: 'success', text: `Đã xóa ${app.name} khỏi danh sách kiểm soát.` });
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể xóa ứng dụng.' });
     } finally {
       setBusyKey(null);
     }
@@ -115,9 +155,12 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const handleToggleCategory = async (catId) => {
     setBusyKey(`cat-${catId}`);
+    setBanner(null);
     try {
-      const res = await apiClient.toggleWebCategory(activeChild.id, activeDevice.id, catId);
+      const res = await apiClient.toggleWebCategory(activeChild.id, activeDevice?.id || '', catId);
       if (res.state) onStateChange(res.state);
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể cập nhật nhóm phân loại web.' });
     } finally {
       setBusyKey(null);
     }
@@ -125,9 +168,63 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const handleToggleSafeSearch = async () => {
     setBusyKey('safesearch');
+    setBanner(null);
     try {
-      const res = await apiClient.toggleSafeSearch(activeChild.id, activeDevice.id);
+      const res = await apiClient.toggleSafeSearch(activeChild.id, activeDevice?.id || '');
       if (res.state) onStateChange(res.state);
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể đổi trạng thái SafeSearch.' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleAddDomain = async (e) => {
+    e.preventDefault();
+    setAddingDomain(true);
+    setBanner(null);
+    try {
+      const res = await apiClient.addCustomDomain(activeChild.id, activeDevice?.id || '', {
+        domain: domainInput,
+        mode: domainMode,
+        note: domainNote,
+      });
+      if (res.state) onStateChange(res.state);
+      setBanner({
+        tone: 'success',
+        text: `Đã thêm quy tắc ${domainMode === 'allow' ? 'Cho phép' : 'Chặn'} cho tên miền ${res.domain?.domain || domainInput}.`,
+      });
+      setDomainInput('');
+      setDomainNote('');
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể thêm tên miền.' });
+    } finally {
+      setAddingDomain(false);
+    }
+  };
+
+  const handleToggleDomain = async (domainId) => {
+    setBusyKey(`dom-${domainId}`);
+    setBanner(null);
+    try {
+      const res = await apiClient.toggleCustomDomain(activeChild.id, activeDevice?.id || '', domainId);
+      if (res.state) onStateChange(res.state);
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể chuyển trạng thái tên miền.' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteDomain = async (dom) => {
+    setBusyKey(`del-dom-${dom.id}`);
+    setBanner(null);
+    try {
+      const res = await apiClient.deleteCustomDomain(activeChild.id, activeDevice?.id || '', dom.id);
+      if (res.state) onStateChange(res.state);
+      setBanner({ tone: 'success', text: `Đã xóa quy tắc tên miền ${dom.domain}.` });
+    } catch (err) {
+      setBanner({ tone: 'error', text: err.message || 'Không thể xóa tên miền.' });
     } finally {
       setBusyKey(null);
     }
@@ -146,9 +243,40 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 self-start">
-          Chính sách mặc định: Trẻ 6–11 tuổi
+          Chính sách mặc định: {activeChild.age <= 11 ? 'Trẻ 6–11 tuổi' : 'Trẻ 12–17 tuổi'}
         </span>
       </div>
+
+      {/* Active Policy Banner (B.5) */}
+      <ActivePolicyBanner activeChild={activeChild} activeDevice={activeDevice} compact />
+
+      {banner && (
+        <div
+          role="status"
+          className={`rounded-xl border p-3.5 text-xs sm:text-sm flex items-center justify-between gap-3 ${
+            banner.tone === 'error'
+              ? 'border-rose-200 bg-rose-50 text-rose-800'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {banner.tone === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{banner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            className="p-1 rounded hover:bg-black/5"
+            aria-label="Đóng thông báo"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Section 1: Applications Table (4 Columns) */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -256,6 +384,16 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                         label={`Chặn hoặc mở ${app.name}`}
                         onChange={() => handleToggleApp(app.id)}
                       />
+                      <button
+                        type="button"
+                        disabled={busyKey === `del-app-${app.id}`}
+                        onClick={() => handleDeleteApp(app)}
+                        title={`Xóa ${app.name}`}
+                        aria-label={`Xóa ${app.name}`}
+                        className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -263,7 +401,9 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
               {filteredApps.length === 0 && (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-sm text-slate-500">
-                    Không tìm thấy ứng dụng phù hợp với từ khóa "{searchQuery}".
+                    {searchQuery
+                      ? `Không tìm thấy ứng dụng phù hợp với từ khóa "${searchQuery}".`
+                      : 'Chưa có ứng dụng nào trong danh sách kiểm soát.'}
                   </td>
                 </tr>
               )}
@@ -375,6 +515,140 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Section 3.5: Custom Allowed / Blocked Websites (B.3) */}
+      <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Globe className="w-5 h-5 text-indigo-600" />
+              Danh sách Website Cho phép / Chặn tùy chỉnh (Tên miền gốc)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Bổ sung ngoại lệ hoặc chặn tên miền cụ thể (hỗ trợ cả tên miền con). Tuân thủ NT2 (chỉ nhập tên miền) và NT6 (không thể chặn cổng trường học / 111).
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-medium self-start">
+            {[
+              { id: 'all', label: `Tất cả (${customDomains.length})` },
+              { id: 'allow', label: 'Cho phép' },
+              { id: 'block', label: 'Đang chặn' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDomainFilter(tab.id)}
+                className={`px-3 py-1 rounded-lg transition-colors ${
+                  domainFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <form onSubmit={handleAddDomain} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-4">
+            <input
+              type="text"
+              required
+              value={domainInput}
+              onChange={(e) => setDomainInput(e.target.value)}
+              placeholder="Tên miền (VD: olympic.edu.vn hoặc roblox.com)"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <select
+              aria-label="Hành động với tên miền"
+              value={domainMode}
+              onChange={(e) => setDomainMode(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="block">Chặn tên miền</option>
+              <option value="allow">Cho phép truy cập</option>
+            </select>
+          </div>
+          <div className="md:col-span-4">
+            <input
+              type="text"
+              maxLength={100}
+              value={domainNote}
+              onChange={(e) => setDomainNote(e.target.value)}
+              placeholder="Ghi chú lý do hiển thị cho trẻ (NT4)..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={addingDomain}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold"
+            >
+              {addingDomain ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+              <span>Thêm</span>
+            </button>
+          </div>
+        </form>
+
+        {filteredDomains.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs sm:text-sm text-slate-500">
+            Chưa có tên miền nào trong bộ lọc hiện tại.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {filteredDomains.map((dom) => (
+              <div
+                key={dom.id}
+                className="px-4 py-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <code className="font-mono font-semibold text-xs sm:text-sm text-slate-900">
+                      {dom.domain}
+                    </code>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        dom.mode === 'allow'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {dom.mode === 'allow' ? 'Cho phép' : 'Đang chặn'}
+                    </span>
+                    <span className="text-[11px] text-slate-400">{dom.addedAt}</span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">{dom.note}</p>
+                </div>
+
+                <div className="flex items-center gap-2.5 self-end sm:self-center shrink-0">
+                  <ToggleSwitch
+                    checked={dom.mode === 'block'}
+                    danger
+                    disabled={busyKey === `dom-${dom.id}`}
+                    label={`Chặn hoặc mở ${dom.domain}`}
+                    onChange={() => handleToggleDomain(dom.id)}
+                  />
+                  <button
+                    type="button"
+                    disabled={busyKey === `del-dom-${dom.id}`}
+                    onClick={() => handleDeleteDomain(dom)}
+                    title={`Xóa quy tắc ${dom.domain}`}
+                    aria-label={`Xóa quy tắc ${dom.domain}`}
+                    className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Section 4: NT6 Hard-Locked Safelist */}
