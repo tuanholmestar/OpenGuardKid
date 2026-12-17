@@ -1,196 +1,191 @@
+"""OpenGuard Kids Windows Agent - Main entry point."""
 
-import os
-import json
-import datetime
-import psutil
-import requests
+import argparse
+import asyncio
+import sys
+from typing import Optional
 
-# -----------------------------------------------------------------
-# 1. CẤU HÌNH THÔNG TIN THIẾT BỊ MẪU (Mock Config)
-# -----------------------------------------------------------------
+from agent.config import AgentConfig, get_config_path
+from agent.core.http_client import HTTPClient
+from agent.core.logging import setup_logging, get_logger
+from agent.service.pairing import verify_pairing_code, check_pairing_status, clear_pairing
 
-DEVICE_ID = "device_001"
-CHILD_ID = "child_001"
-POLICY_ID = "policy_001"
-
-# Chỉ gửi dữ liệu khi người dùng chủ động cấu hình URL Backend.
-BACKEND_API_URL = os.environ.get("OPENGUARD_BACKEND_API_URL", "").strip()
-OUTPUT_JSON_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "events.json"
-)
+logger = get_logger("main")
 
 
-def get_current_utc_timestamp() -> str:
-    """Trả về dấu thời gian chuẩn ISO 8601 UTC"""
-    return datetime.datetime.now(datetime.timezone.utc).strftime(
-        "%Y-%m-%dT%H:%SZ"
+def print_banner() -> None:
+    """Print agent banner."""
+    print("=" * 60)
+    print("OpenGuard Kids Windows Agent")
+    print("Version: 0.1.0")
+    print("Privacy-focused parental control agent")
+    print("=" * 60)
+
+
+async def run_pairing(config: AgentConfig) -> int:
+    """Run pairing flow."""
+    logger.info("Running pairing flow")
+    print("\n[Pairing] Starting device pairing...")
+
+    http_client = HTTPClient(
+        base_url=config.backend_base_url,
+        timeout=config.http_timeout_seconds,
+        agent_version=config.agent_version,
     )
 
+    result = await verify_pairing_code(http_client, config)
 
-# -----------------------------------------------------------------
-# 2. ĐỌC DANH SÁCH TIẾN TRÌNH VÀ CHUYỂN THÀNH EVENT
-# -----------------------------------------------------------------
+    if result.success:
+        print(f"\n[Pairing] SUCCESS!")
+        print(f"  Device ID: {result.device_id}")
+        print(f"  Child ID:  {result.child_id}")
+        print(f"  Device Token: [stored securely in DPAPI]")
+        print(f"\nAgent is now paired and ready for operation.")
+        return 0
+    else:
+        print(f"\n[Pairing] FAILED!")
+        print(f"  Error: {result.error}")
+        if result.error_code:
+            print(f"  Code: {result.error_code}")
 
-def collect_running_processes():
-    """
-    Quét các tiến trình đang chạy và chuyển thành danh sách Event.
-    Chỉ lấy tên tiến trình, không đọc nội dung cửa sổ hoặc phím gõ.
-    """
+        # Provide helpful hints based on error code
+        if result.error_code == 410:
+            print("  Hint: Pairing code has expired. Generate a new code from the dashboard.")
+        elif result.error_code == 422:
+            print("  Hint: Pairing code is invalid or has been exhausted.")
+        elif result.error_code == 404:
+            print("  Hint: Child not found. Verify OGK_CHILD_ID.")
+        elif result.error_code == 503:
+            print("  Hint: Cannot connect to backend. Check OGK_BACKEND_URL and network.")
 
-    events = []
-    seen_processes = set()
-
-    print("[*] Đang quét các tiến trình đang hoạt động trên Windows...")
-
-    for proc in psutil.process_iter(['pid', 'name']):
-        try:
-            process_info = proc.info
-            pid = process_info['pid']
-            process_name = process_info['name']
-
-            if not process_name:
-                continue
-
-            if process_name.lower() in [
-                "system idle process",
-                "system"
-            ]:
-                continue
-
-            # Chỉ ghi nhận mỗi tên ứng dụng một lần
-            if process_name.lower() in seen_processes:
-                continue
-
-            seen_processes.add(process_name.lower())
-
-            event = {
-                "ts": get_current_utc_timestamp(),
-                "device_id": DEVICE_ID,
-                "child_id": CHILD_ID,
-                "type": "app_start",
-                "subject": process_name,
-                "duration_sec": 0,
-                "policy_id": POLICY_ID,
-                "pid": pid
-            }
-
-            events.append(event)
-
-        except (
-            psutil.NoSuchProcess,
-            psutil.AccessDenied,
-            psutil.ZombieProcess
-        ):
-            continue
-
-    return events
+        return 1
 
 
-# -----------------------------------------------------------------
-# 3. LƯU HOẶC GỬI EVENT
-# -----------------------------------------------------------------
+async def run_status(config: AgentConfig) -> int:
+    """Check pairing status."""
+    print("\n[Status] Checking pairing status...")
 
-def save_events_to_file(events, filename=OUTPUT_JSON_FILE):
-    """Lưu danh sách Event vào file JSON cục bộ"""
+    paired = await check_pairing_status(config)
 
-    with open(filename, "w", encoding="utf-8") as file:
-        json.dump(
-            events,
-            file,
-            indent=2,
-            ensure_ascii=False
-        )
+    if paired:
+        print("  Status: PAIRED")
+        print(f"  Config dir: {get_config_path()}")
+        return 0
+    else:
+        print("  Status: NOT PAIRED")
+        print("  Run with --pair to pair a new device.")
+        return 1
 
-    print(
-        f"[THÀNH CÔNG] Đã lưu {len(events)} sự kiện "
-        f"mẫu vào tệp '{filename}'"
+
+async def run_clear(config: AgentConfig) -> int:
+    """Clear pairing data."""
+    print("\n[Clear] Clearing pairing data...")
+    await clear_pairing(config)
+    print("  Pairing data cleared.")
+    return 0
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(
+        description="OpenGuard Kids Windows Agent",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Environment variables:
+  OGK_BACKEND_URL         Backend base URL (default: http://localhost:8000)
+  OGK_AGENT_VERSION       Agent version (default: 0.1.0)
+  OGK_HTTP_TIMEOUT        HTTP timeout in seconds (default: 10.0)
+  OGK_PAIRING_CODE        8-character pairing code from dashboard
+  OGK_CHILD_ID            Child ID to pair device with
+  OGK_DEVICE_NAME         Device name for identification
+  OGK_LOG_LEVEL           Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
+  OGK_ED25519_PUBLIC_KEY_PEM  Ed25519 public key (base64 PEM) for policy verification
+  OGK_ED25519_KEY_ID         Key ID for policy verification
+
+Examples:
+  # Pair a new device
+  python -m agent.main --pair
+
+  # Check pairing status
+  python -m agent.main --status
+
+  # Clear pairing data (for re-pairing)
+  python -m agent.main --clear
+        """,
     )
 
+    parser.add_argument(
+        "--pair",
+        action="store_true",
+        help="Run pairing flow to enroll device",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Check current pairing status",
+    )
+    parser.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear pairing data (for re-pairing)",
+    )
+    parser.add_argument(
+        "--config-dir",
+        action="store_true",
+        help="Show configuration directory path",
+    )
 
-def send_events_to_backend(events, url=BACKEND_API_URL):
-    """Gửi Event sang Backend qua HTTP POST nếu API sẵn sàng"""
+    return parser.parse_args()
 
-    if not url:
-        print(
-            "[*] Chưa cấu hình Backend "
-            "(OPENGUARD_BACKEND_API_URL); bỏ qua gửi dữ liệu."
-        )
-        return False
 
-    payload = {
-        "device_id": DEVICE_ID,
-        "events": events
-    }
+async def main() -> int:
+    """Main entry point."""
+    args = parse_args()
 
-    headers = {
-        "Content-Type": "application/json"
-    }
+    # Load configuration
+    config = AgentConfig.from_env()
 
+    # Set up logging
+    setup_logging(config.log_level)
+
+    print_banner()
+    logger.info("Agent starting", extra={"version": config.agent_version})
+    logger.info("Backend URL: %s", config.backend_base_url)
+
+    # Show config dir if requested
+    if args.config_dir:
+        print(f"Config directory: {get_config_path()}")
+        return 0
+
+    # Default to status if no action specified
+    if not (args.pair or args.status or args.clear):
+        args.status = True
+
+    # Run requested action
+    if args.pair:
+        return await run_pairing(config)
+    elif args.status:
+        return await run_status(config)
+    elif args.clear:
+        return await run_clear(config)
+
+    return 0
+
+
+def cli_entry() -> None:
+    """Synchronous entry point for console script."""
     try:
-        print(
-            f"[*] Đang thử kết nối và gửi dữ liệu "
-            f"tới Backend: {url} ..."
-        )
-
-        response = requests.post(
-            url,
-            json=payload,
-            headers=headers,
-            timeout=3
-        )
-
-        if 200 <= response.status_code < 300:
-            print(
-                "[THÀNH CÔNG] Backend đã nhận dữ liệu "
-                f"(Status code: {response.status_code})"
-            )
-            return True
-        else:
-            print(
-                "[CẢNH BÁO] Backend trả về mã lỗi: "
-                f"{response.status_code}"
-            )
-            return False
-
-    except requests.exceptions.RequestException as error:
-        print(
-            "[THÔNG BÁO] Không thể kết nối tới Backend "
-            f"({error}). Sẽ chỉ lưu file JSON."
-        )
-        return False
-
-
-# -----------------------------------------------------------------
-# 4. HÀM CHÍNH (MAIN ENTRYPOINT)
-# -----------------------------------------------------------------
-
-def main():
-    print("=" * 60)
-    print(" OpenGuard Kids - Windows Agent (Kiểm thử tuần 1)")
-    print("=" * 60)
-
-    # 1. Quét và tạo sự kiện
-    events = collect_running_processes()
-    print(f"[*] Thu thập được {len(events)} tiến trình hợp lệ.")
-
-    # 2. In thử 3 sự kiện đầu tiên
-    print("\n--- [MẪU 3 SỰ KIỆN ĐẦU TIÊN TẠO RA] ---")
-    print(
-        json.dumps(
-            events[:3],
-            indent=2,
-            ensure_ascii=False
-        )
-    )
-    print("----------------------------------------\n")
-
-    # 3. Luôn lưu ra file events.json để nộp bài
-    save_events_to_file(events)
-
-    # 4. Thử gửi sang Backend
-    send_events_to_backend(events)
+        exit_code = asyncio.run(main())
+        sys.exit(exit_code)
+    except KeyboardInterrupt:
+        logger.info("Agent interrupted by user")
+        print("\n[Agent] Interrupted")
+        sys.exit(130)
+    except Exception as e:
+        logger.exception("Fatal error: %s", e)
+        print(f"\n[Agent] Fatal error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    cli_entry()
