@@ -126,7 +126,8 @@ async def get_current_device(
     if not device:
         raise HTTPException(status_code=401, detail="Invalid device token")
     
-    # Check if device is disabled/revoked (could add is_active field to Device model)
-    # For now, we just check if device exists
+    # Reject revoked / deactivated devices
+    if not device.is_active:
+        raise HTTPException(status_code=401, detail="Device revoked or deactivated")
     
     return device

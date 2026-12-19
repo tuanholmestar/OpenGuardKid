@@ -1,12 +1,12 @@
 """Heartbeat API routes for Windows Agent."""
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 
 from backend.app.core.database import get_db
-from backend.app.models import Device, Policy, Child
+from backend.app.models import Device, Policy, Child, Command
 from backend.app.schemas.heartbeat import HeartbeatRequest, HeartbeatResponse
 from backend.app.api.deps import get_current_device
 
@@ -88,9 +88,30 @@ def heartbeat(
     db.commit()
     db.refresh(device)
     
+    # Pending commands for this device (not expired, not yet acknowledged)
+    now = datetime.now(timezone.utc)
+    pending_commands = db.execute(
+        select(Command).where(
+            Command.device_id == device.id,
+            Command.status == "pending",
+            or_(Command.expires_at == None, Command.expires_at > now),  # noqa: E712
+        )
+    ).scalars().all()
+
+    commands_payload = [
+        {
+            "id": cmd.id,
+            "command_type": cmd.command_type,
+            "parameters": cmd.parameters_json,
+            "issued_at": cmd.created_at.isoformat() if cmd.created_at else None,
+            "expires_at": cmd.expires_at.isoformat() if cmd.expires_at else None,
+        }
+        for cmd in pending_commands
+    ]
+
     return HeartbeatResponse(
         policy_version=latest_policy_version,
         policy_updated=policy_updated,
-        commands=[],  # For future command queue
+        commands=commands_payload,
         server_time=datetime.now(timezone.utc).isoformat(),
     )

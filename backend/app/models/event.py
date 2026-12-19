@@ -69,6 +69,9 @@ class Event(Base):
     policy_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("policies.id", ondelete="RESTRICT"), nullable=False
     )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
 
     device: Mapped[Device] = relationship("Device", back_populates="events")
     child: Mapped[Child] = relationship("Child", back_populates="events")

@@ -592,6 +592,204 @@ All errors follow RFC 7807 / FastAPI default:
 
 ---
 
+## Events
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| POST | `/events` | Device Token | Ingest a single telemetry event | ✅ |
+| POST | `/events/batch` | Device Token | Ingest a batch of telemetry events | ✅ |
+| GET | `/events` | Cookie | List events for a child (paginated) | ✅ |
+| GET | `/events/{event_id}` | Cookie | Get event details by ID | ✅ |
+
+#### POST `/events`
+
+**Auth:** `Authorization: Bearer <device_token>`
+
+**Request:**
+```json
+{
+  "ts": "ISO 8601",
+  "device_id": "string",
+  "child_id": "string",
+  "type": "app_start | domain_query | blocked_app | blocked_domain | ...",
+  "subject": "string",
+  "duration_sec": "number",
+  "policy_id": "string?"
+}
+```
+
+**Response 201:** Event object (`id`, `device_id`, `child_id`, `type`, `subject`, `duration_sec`, `created_at`, ...)
+
+**Idempotency:** `Idempotency-Key` header prevents duplicates on retry. Returns 200 with the existing event when the key was already used.
+
+**Errors:** 401 (invalid token), 403 (device/child mismatch), 422 (future timestamp, invalid policy)
+
+#### POST `/events/batch`
+
+**Auth:** `Authorization: Bearer <device_token>`
+
+**Request:** array of event objects (same fields as `/events`)
+
+**Response 200:** array of ingested event objects
+
+**Errors:** 401, 403, 422
+
+#### GET `/events`
+
+**Query Params:** `child_id`, `type?`, `start_date?`, `end_date?`, `page?`, `page_size?`
+
+**Response 200:**
+```json
+{
+  "events": [ {...event objects...} ],
+  "total": "number",
+  "page": "number",
+  "page_size": "number"
+}
+```
+
+**Errors:** 401, 404 (child not found or access denied)
+
+#### GET `/events/{event_id}`
+
+**Query Params:** `child_id` (for ownership validation)
+
+**Response 200:** Event object
+
+**Errors:** 401, 404 (event not found or access denied)
+
+---
+
+## Commands
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| GET | `/commands` | Cookie | List commands for a device (paginated) | ✅ |
+| POST | `/commands/{command_id}/ack` | Device Token | Acknowledge a pending command | ✅ |
+
+#### GET `/commands`
+
+**Query Params:** `device_id`, `status?`, `page?`, `page_size?`
+
+**Response 200:**
+```json
+{
+  "commands": [
+    {
+      "id": "string",
+      "device_id": "string",
+      "command_type": "lock | unlock | bonus_15m | pause_2h",
+      "status": "pending | acknowledged | expired | rejected",
+      "parameters": "object",
+      "issued_by": "string?",
+      "expires_at": "ISO8601?",
+      "acknowledged_at": "ISO8601?",
+      "created_at": "ISO8601"
+    }
+  ],
+  "total": "number",
+  "page": "number",
+  "page_size": "number"
+}
+```
+
+**Errors:** 401, 404 (device not found or access denied)
+
+#### POST `/commands/{command_id}/ack`
+
+**Auth:** `Authorization: Bearer <device_token>`
+
+**Response 200:**
+```json
+{
+  "id": "string",
+  "status": "acknowledged",
+  "acknowledged_at": "ISO8601"
+}
+```
+
+**Errors:** 401, 404 (command not found), 422 (not pending or expired)
+
+---
+
+## Reports
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| GET | `/reports/usage/daily` | Cookie | Daily usage per child (minutes) | ✅ |
+| GET | `/reports/usage/weekly` | Cookie | Weekly usage per child (minutes) | ✅ |
+| GET | `/reports/top-apps` | Cookie | Top 10 apps by usage duration | ✅ |
+| GET | `/reports/top-domains` | Cookie | Top 10 domains by query count | ✅ |
+| GET | `/reports/blocked-count` | Cookie | Count of blocked events | ✅ |
+| GET | `/reports/quota-usage` | Cookie | Quota usage vs active policy limits | ✅ |
+| GET | `/reports/child-activity` | Cookie | Overall child activity summary | ✅ |
+| GET | `/reports/device-status` | Cookie | Device status for all children | ✅ |
+| GET | `/reports/unlock-requests` | Cookie | Pending unlock / extra-time requests | ✅ |
+| GET | `/reports/audit-history` | Cookie | Audit history (alias to audit logs) | ✅ |
+| POST | `/reports/retention/run` | Cookie | Run data retention (delete old events) | ✅ |
+
+All report endpoints take `child_id` query param (except `/reports/device-status`, `/reports/audit-history`, `/reports/retention/run`) and optional `start_date`/`end_date` (ISO 8601).
+
+**Errors:** 401, 404 (child not found or access denied)
+
+---
+
+## Access Requests
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| GET | `/access-requests` | Cookie | List access requests (paginated) | ✅ |
+| POST | `/access-requests` | Device Token | Create an access request | ✅ |
+| PATCH | `/access-requests/{request_id}` | Cookie | Resolve an access request | ✅ |
+
+#### GET `/access-requests`
+
+**Query Params:** `child_id?`, `status?`, `page?`, `page_size?`
+
+**Response 200:**
+```json
+{
+  "total": "number",
+  "page": "number",
+  "page_size": "number",
+  "requests": [
+    {
+      "id": "string",
+      "child_id": "string",
+      "device_id": "string",
+      "request_type": "extra_time | false_positive",
+      "requested_value": "string",
+      "reason": "string",
+      "status": "pending | approved | rejected",
+      "parent_reply": "string?",
+      "handled_by": "string?",
+      "created_at": "ISO8601?",
+      "resolved_at": "ISO8601?"
+    }
+  ]
+}
+```
+
+#### POST `/access-requests`
+
+**Auth:** `Authorization: Bearer <device_token>`
+
+**Query Params:** `child_id`, `device_id`, `request_type` (`extra_time | false_positive`), `requested_value`, `reason`
+
+**Response 201:** Created access request object
+
+**Errors:** 401, 403 (device/child mismatch), 404 (child not found)
+
+#### PATCH `/access-requests/{request_id}`
+
+**Query Params:** `status` (`approved | rejected`)
+
+**Response 200:** Updated access request object
+
+**Errors:** 401, 404 (request not found or access denied)
+
+---
+
 ## Version History
 
 | Version | Date | Changes |
@@ -600,3 +798,4 @@ All errors follow RFC 7807 / FastAPI default:
 | 0.2 | 2026-12-06 | Auth endpoints implemented (Checkpoint 7) |
 | 0.3 | 2026-12-07 | Children CRUD (Checkpoint 8.1) |
 | 0.4 | 2026-12-07 | Devices, Pairing, Heartbeat, Policies, Audit Log (Checkpoint 8.2) |
+| 0.5 | 2026-12-19 | Events, Commands, Reports, Access Requests backend completion |
