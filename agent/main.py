@@ -2,13 +2,27 @@
 
 import argparse
 import asyncio
+import os
 import sys
 from typing import Optional
 
-from agent.config import AgentConfig, get_config_path
+from agent.config import (
+    AgentConfig,
+    get_config_path,
+    load_child_id,
+    load_device_id,
+)
+from agent.core.activity import WindowsActivitySource
 from agent.core.http_client import HTTPClient
 from agent.core.logging import setup_logging, get_logger
-from agent.service.pairing import verify_pairing_code, check_pairing_status, clear_pairing
+from agent.service.agent_service import AgentService, PolicySource
+from agent.service.pairing import (
+    verify_pairing_code,
+    check_pairing_status,
+    clear_pairing,
+)
+from agent.storage.credentials import CredentialStorageError, load_device_token
+from agent.storage.event_store import EventStore, get_default_database_path
 
 logger = get_logger("main")
 
@@ -85,6 +99,70 @@ async def run_clear(config: AgentConfig) -> int:
     return 0
 
 
+def _load_device_token_safe() -> Optional[str]:
+    try:
+        return load_device_token()
+    except CredentialStorageError as error:
+        logger.warning("Failed to load device token: %s", error)
+        return None
+
+
+def _resolve_poll_seconds(cli_value: Optional[int]) -> int:
+    raw = cli_value if cli_value is not None else int(os.getenv("OPENGUARD_AGENT_POLL_SECONDS", "10"))
+    if raw < 1 or raw > 300:
+        raise ValueError("poll_seconds must be between 1 and 300.")
+    return raw
+
+
+async def run_agent(
+    config: AgentConfig,
+    *,
+    once: bool = False,
+    poll_seconds: Optional[int] = None,
+    policy_file: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> int:
+    """Run the TV1 Windows Agent monitoring, quota, and backend sync loop."""
+    resolved_poll = _resolve_poll_seconds(poll_seconds)
+    resolved_db = db_path or str(get_default_database_path())
+    resolved_policy_file = policy_file if policy_file is not None else os.getenv("OPENGUARD_POLICY_FILE", "")
+    policy_api_url = os.getenv("OPENGUARD_POLICY_API_URL", "")
+    events_api_url = os.getenv("OPENGUARD_BACKEND_API_URL", "")
+
+    device_id = load_device_id() or os.getenv("OPENGUARD_DEVICE_ID", "device_001")
+    child_id = load_child_id() or config.child_id or os.getenv("OPENGUARD_CHILD_ID", "child_001")
+
+    http_client = HTTPClient(
+        base_url=config.backend_base_url,
+        timeout=config.http_timeout_seconds,
+        agent_version=config.agent_version,
+    )
+    store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
+    service = AgentService(
+        store=store,
+        activity_source=WindowsActivitySource(),
+        policy_source=PolicySource(api_url=policy_api_url, policy_file=resolved_policy_file),
+        backend_url=events_api_url,
+        poll_seconds=resolved_poll,
+        config=config,
+        http_client=http_client,
+        device_token_provider=_load_device_token_safe,
+    )
+
+    try:
+        if once:
+            sample = await service.run_cycle(force_sync=True)
+            logger.info("Completed single agent cycle (state=%s, app=%s)", sample.state, sample.app_name)
+            return 0
+
+        print(f"\n[Agent] Monitoring started (poll={resolved_poll}s, db={resolved_db})")
+        while True:
+            await service.run_cycle()
+            await asyncio.sleep(resolved_poll)
+    finally:
+        store.close()
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
@@ -111,6 +189,12 @@ Examples:
 
   # Clear pairing data (for re-pairing)
   python -m agent.main --clear
+
+  # Run one monitoring + sync cycle
+  python -m agent.main --once
+
+  # Run continuous monitoring loop
+  python -m agent.main --run
         """,
     )
 
@@ -133,6 +217,34 @@ Examples:
         "--config-dir",
         action="store_true",
         help="Show configuration directory path",
+    )
+    parser.add_argument(
+        "--run",
+        action="store_true",
+        help="Run continuous Windows Agent monitoring and backend sync loop",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run a single monitoring and sync cycle then exit",
+    )
+    parser.add_argument(
+        "--poll-seconds",
+        type=int,
+        default=None,
+        help="Polling interval in seconds (1-300, default: 10)",
+    )
+    parser.add_argument(
+        "--policy-file",
+        type=str,
+        default=None,
+        help="Optional local JSON policy file for offline/demo fallback",
+    )
+    parser.add_argument(
+        "--db-path",
+        type=str,
+        default=None,
+        help="Optional path to local SQLite database file",
     )
 
     return parser.parse_args()
@@ -158,7 +270,7 @@ async def main() -> int:
         return 0
 
     # Default to status if no action specified
-    if not (args.pair or args.status or args.clear):
+    if not (args.pair or args.status or args.clear or args.run or args.once):
         args.status = True
 
     # Run requested action
@@ -168,6 +280,14 @@ async def main() -> int:
         return await run_status(config)
     elif args.clear:
         return await run_clear(config)
+    elif args.run or args.once:
+        return await run_agent(
+            config,
+            once=args.once,
+            poll_seconds=args.poll_seconds,
+            policy_file=args.policy_file,
+            db_path=args.db_path,
+        )
 
     return 0
 
