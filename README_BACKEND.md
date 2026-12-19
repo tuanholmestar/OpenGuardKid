@@ -114,3 +114,5 @@ See `docs/API_CONTRACT.md` for the full endpoint reference (request/response sha
 - Audit logs sanitize sensitive fields (passwords, tokens, secrets).
 - All parent → child → device access is validated server-side via `services/ownership.py`; foreign resources return 404 (no enumeration).
 - Production policy integrity uses SHA-256 checksum + Ed25519 signature; HMAC-SHA256 is a development fallback only.
+- Event idempotency keys are scoped to the authenticated device (`(device_id, idempotency_key)` partial unique index). A reused key with a different payload returns 409; an identical retry returns the existing event (200).
+- Access Request `POST /access-requests` requires the client-supplied `device_id` to match the Bearer-authenticated device; the persisted record always references the authenticated device's id. Mismatched identifiers are rejected with 403 and no record is persisted.

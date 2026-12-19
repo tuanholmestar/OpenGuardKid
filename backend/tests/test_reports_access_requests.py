@@ -171,6 +171,52 @@ class TestAccessRequests:
         data = response.json()
         assert data["status"] == "pending"
         assert data["request_type"] == "extra_time"
+        # Persisted device_id must equal the authenticated device id.
+        ar = db_session.query(AccessRequest).filter(AccessRequest.child_id == child.id).first()
+        assert ar is not None
+        assert ar.device_id == device.id
+
+    def test_create_access_request_mismatched_device_id(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.post("/access-requests", params={
+            "child_id": child.id, "device_id": "nonexistent-device",
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 403
+        # No AccessRequest must be persisted after rejection.
+        assert db_session.query(AccessRequest).filter(
+            AccessRequest.child_id == child.id
+        ).count() == 0
+
+    def test_create_access_request_another_child(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        # A second child owned by the same parent, different device.
+        other_child = Child(id="rep-child-2", parent_id=child.parent_id, name="Rep Child 2", age=6)
+        db_session.add(other_child)
+        db_session.commit()
+
+        response = client.post("/access-requests", params={
+            "child_id": other_child.id, "device_id": device.id,
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer rep-token"})
+        # The authenticated device does not belong to the other child.
+        assert response.status_code == 403
+        assert db_session.query(AccessRequest).count() == 0
+
+    def test_create_access_request_revoked_device(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        revoked = Device(id="rep-revoked", child_id=child.id, name="Revoked",
+                         device_token_hash=_hash_token("revoked-token"), is_active=False)
+        db_session.add(revoked)
+        db_session.commit()
+
+        response = client.post("/access-requests", params={
+            "child_id": child.id, "device_id": revoked.id,
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer revoked-token"})
+        assert response.status_code == 401
+        assert db_session.query(AccessRequest).count() == 0
 
     def test_create_access_request_wrong_device_child(self, client, db_session):
         headers, child, device, policy = _setup(db_session, client)

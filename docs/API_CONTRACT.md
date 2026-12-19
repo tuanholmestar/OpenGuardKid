@@ -620,9 +620,16 @@ All errors follow RFC 7807 / FastAPI default:
 
 **Response 201:** Event object (`id`, `device_id`, `child_id`, `type`, `subject`, `duration_sec`, `created_at`, ...)
 
-**Idempotency:** `Idempotency-Key` header prevents duplicates on retry. Returns 200 with the existing event when the key was already used.
+**Idempotency:** `Idempotency-Key` header prevents duplicates on retry. Keys are **scoped to the authenticated device** — one device can never resolve another device's key.
 
-**Errors:** 401 (invalid token), 403 (device/child mismatch), 422 (future timestamp, invalid policy)
+- Identical retry (same device + same key + same logical payload): returns the existing event with **200** (no duplicate created).
+- Same device + same key + **different** logical payload: **409 Conflict** ("Idempotency key already used with a different payload"). No second event is created.
+- Different device + same key: treated as a distinct key; creates a separate event (no cross-device leakage).
+- A database-level partial unique index on `(device_id, idempotency_key) WHERE idempotency_key IS NOT NULL` enforces uniqueness against concurrent duplicates.
+
+Events without an `Idempotency-Key` are not idempotency-protected (content-hash dedup within a single request only).
+
+**Errors:** 401 (invalid token), 403 (device/child mismatch), 409 (idempotency key conflict), 422 (future timestamp, invalid policy)
 
 #### POST `/events/batch`
 
@@ -631,6 +638,8 @@ All errors follow RFC 7807 / FastAPI default:
 **Request:** array of event objects (same fields as `/events`)
 
 **Response 200:** array of ingested event objects
+
+**Idempotency:** this endpoint does **not** accept an `Idempotency-Key` header and does not apply per-event idempotency keys. Each event is deduplicated within this request by content hash and validated against device ownership. Cross-request idempotency (retries of the whole batch) is not supported; use `POST /events` with an `Idempotency-Key` when idempotent single-event ingestion is required. Ownership and integrity checks apply to every event in the batch.
 
 **Errors:** 401, 403, 422
 
@@ -774,11 +783,13 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 
 **Auth:** `Authorization: Bearer <device_token>`
 
+**Device identity:** The authenticated device (resolved from the Bearer device token) is the source of truth. The client-supplied `device_id` is accepted **only** if it equals the authenticated device's `id`; otherwise the request is rejected with **403**. The persisted `AccessRequest.device_id` always equals the authenticated device's `id` — never an untrusted client-supplied identifier. The authenticated device must also belong to the specified `child_id`.
+
 **Query Params:** `child_id`, `device_id`, `request_type` (`extra_time | false_positive`), `requested_value`, `reason`
 
 **Response 201:** Created access request object
 
-**Errors:** 401, 403 (device/child mismatch), 404 (child not found)
+**Errors:** 401 (invalid or revoked device token), 403 (device_id does not match authenticated device, or device does not belong to child), 404 (child not found)
 
 #### PATCH `/access-requests/{request_id}`
 
@@ -799,3 +810,4 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 | 0.3 | 2026-12-07 | Children CRUD (Checkpoint 8.1) |
 | 0.4 | 2026-12-07 | Devices, Pairing, Heartbeat, Policies, Audit Log (Checkpoint 8.2) |
 | 0.5 | 2026-12-19 | Events, Commands, Reports, Access Requests backend completion |
+| 0.6 | 2026-12-19 | Access Request device-identity enforcement; device-scoped event idempotency + unique index (revision e5f6a7b8c9d0) |

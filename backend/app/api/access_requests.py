@@ -93,11 +93,25 @@ def create_access_request(
     device: Device = Depends(get_current_device),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Create an access request. Device must belong to the child."""
+    """Create an access request. Device must belong to the child.
+
+    The authenticated device (resolved from the Bearer device token) is the
+    source of truth for device identity. The client-supplied ``device_id`` is
+    only accepted if it matches the authenticated device, and the persisted
+    record always references ``device.id`` — never an untrusted identifier.
+    """
+    # Reject a client-supplied device_id that does not match the authenticated device.
+    if device_id != device.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Device ID does not match authenticated device",
+        )
+
+    # The authenticated device must belong to the specified child.
     if device.child_id != child_id:
         raise HTTPException(status_code=403, detail="Device does not belong to the specified child")
 
-    # Verify child exists
+    # Verify child exists.
     child = db.get(Child, child_id)
     if not child:
         raise HTTPException(status_code=404, detail="Child not found")
@@ -105,7 +119,7 @@ def create_access_request(
     access_request = AccessRequest(
         id=secrets.token_urlsafe(24),
         child_id=child_id,
-        device_id=device_id,
+        device_id=device.id,
         request_type=request_type,
         requested_value=requested_value,
         reason=reason,

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, status, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, func, and_, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
@@ -68,6 +69,24 @@ def _content_hash(
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _event_payloads_equal(existing: Event, data: EventCreateRequest, event_ts: datetime) -> bool:
+    """Compare the logical event payload of an existing event against a new request.
+
+    Only fields that define the logical event are compared; the internal id
+    and idempotency key are excluded. ``ts`` is compared as the normalized
+    UTC datetime used for storage.
+    """
+    return (
+        existing.device_id == data.device_id
+        and existing.child_id == data.child_id
+        and existing.type == data.type
+        and existing.subject == data.subject.strip()
+        and existing.duration_sec == data.duration_sec
+        and existing.policy_id == data.policy_id
+        and existing.ts == event_ts
+    )
+
+
 @router.post(
     "",
     response_model=EventResponse,
@@ -109,15 +128,29 @@ def ingest_event(
     if not policy or policy.child_id != device.child_id:
         raise HTTPException(status_code=422, detail="policy_id does not belong to this child")
 
-    # Idempotency: explicit key takes precedence
+    # Idempotency: explicit key takes precedence, scoped to the authenticated
+    # device so one device can never resolve another device's key.
     if idempotency_key:
         existing = db.execute(
-            select(Event).where(Event.idempotency_key == idempotency_key)
+            select(Event).where(
+                Event.idempotency_key == idempotency_key,
+                Event.device_id == device.id,
+            )
         ).scalar_one_or_none()
         if existing:
-            return JSONResponse(status_code=200, content=_event_to_response(existing).model_dump())
+            if _event_payloads_equal(existing, data, event_ts):
+                # Identical retry: return the existing event (200, not 201).
+                return JSONResponse(
+                    status_code=200,
+                    content=_event_to_response(existing).model_dump(),
+                )
+            # Same key, different payload: deterministic client error.
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency key already used with a different payload",
+            )
 
-    # Fallback duplicate detection by content hash
+    # Fallback duplicate detection by content hash (no idempotency key).
     content_hash = _content_hash(
         data.device_id, data.child_id, data.type, data.subject,
         event_ts, data.duration_sec, data.policy_id,
@@ -149,8 +182,31 @@ def ingest_event(
         idempotency_key=idempotency_key,
     )
     db.add(event)
-    db.flush()
-    db.refresh(event)
+    try:
+        db.flush()
+        db.refresh(event)
+    except IntegrityError:
+        # A concurrent request won the uniqueness race on
+        # (device_id, idempotency_key). Roll back the failed insert and
+        # resolve against the now-visible existing row.
+        db.rollback()
+        existing = None
+        if idempotency_key:
+            existing = db.execute(
+                select(Event).where(
+                    Event.idempotency_key == idempotency_key,
+                    Event.device_id == device.id,
+                )
+            ).scalar_one_or_none()
+        if existing and _event_payloads_equal(existing, data, event_ts):
+            return JSONResponse(
+                status_code=200,
+                content=_event_to_response(existing).model_dump(),
+            )
+        raise HTTPException(
+            status_code=409,
+            detail="Idempotency key already used with a different payload",
+        )
 
     # Audit log: parent_id is the child's parent (ownership chain)
     child = db.get(Child, data.child_id)
@@ -179,7 +235,16 @@ def ingest_events_batch(
     device: Device = Depends(get_current_device),
     db: Session = Depends(get_db),
 ) -> List[EventResponse]:
-    """Ingest a batch of events. Each event is validated for ownership and deduplicated."""
+    """Ingest a batch of events. Each event is validated for ownership and deduplicated.
+
+    Idempotency note: this endpoint does not accept an Idempotency-Key header
+    and does not apply per-event idempotency keys. Each event is deduplicated
+    within this request by content hash and validated against device ownership.
+    Cross-request idempotency (retries of the whole batch) is not supported;
+    callers should use POST /events with an Idempotency-Key when idempotent
+    single-event ingestion is required. Ownership and integrity checks still
+    apply to every event in the batch.
+    """
     results: List[EventResponse] = []
     for event_data in data.events:
         # Ownership checks
