@@ -73,6 +73,14 @@ def _device_auth_headers(device_token: str) -> dict:
     }
 
 
+def _native_agent_headers(device_token: str) -> dict:
+    """Headers a native httpx Agent actually sends: Bearer token only.
+
+    No Origin, no Referer, no cookies/CSRF (Task 8.3.4).
+    """
+    return {"Authorization": f"Bearer {device_token}"}
+
+
 class TestHeartbeat:
     """Test POST /heartbeat endpoint."""
 
@@ -309,23 +317,34 @@ class TestHeartbeatAuth:
     """Test heartbeat authentication and security."""
 
     def test_heartbeat_csrf_not_required(self, client, db_session):
-        """Heartbeat doesn't require CSRF (uses Bearer token)."""
+        """Heartbeat doesn't require CSRF (uses Bearer token).
+
+        Updated for Task 8.3.4: the request now uses the native-Agent
+        header shape (Bearer only, no Origin/Referer/CSRF) instead of
+        a simulated browser Origin.
+        """
         headers, child_id, device_id, device_token = _create_test_setup(
             client, db_session, "heartbeatcsrf@example.com"
         )
 
-        # No CSRF token needed, just Bearer token
+        # No CSRF token, Origin or Referer needed, just Bearer token
         response = client.post("/heartbeat", json={
             "policy_version": 0
-        }, headers={
-            "Origin": ALLOWED_ORIGIN,
-            "Authorization": f"Bearer {device_token}"
-        })
+        }, headers=_native_agent_headers(device_token))
 
         assert response.status_code == 200
 
-    def test_heartbeat_origin_validation(self, client, db_session):
-        """Heartbeat validates Origin header."""
+    def test_heartbeat_ignores_origin_header(self, client, db_session):
+        """Origin is ignored on the Bearer-token Agent surface.
+
+        Replaces test_heartbeat_origin_validation, which asserted the
+        old behaviour (403 on untrusted Origin). That behaviour was
+        removed in Task 8.3.4: Origin validation is a browser/cookie
+        CSRF protection (Dashboard require_csrf, unchanged), while a
+        native Agent authenticates with its Device Token and sends
+        no Origin at all. An Origin header, present or not, must
+        therefore not affect the outcome.
+        """
         headers, child_id, device_id, device_token = _create_test_setup(
             client, db_session, "heartbeatorigin@example.com"
         )
@@ -337,8 +356,7 @@ class TestHeartbeatAuth:
             "Authorization": f"Bearer {device_token}"
         })
 
-        assert response.status_code == 403
-        assert "Invalid origin" in response.json()["detail"]
+        assert response.status_code == 200
 
     def test_heartbeat_token_not_in_response(self, client, db_session):
         """Device token never returned in heartbeat response."""
@@ -396,3 +414,255 @@ class TestHeartbeatServerTime:
         
         server_time = datetime.fromisoformat(data["server_time"])
         assert before <= server_time <= after
+
+
+class TestNativeAgentHeartbeat:
+    """Native Agent (httpx) shape: Bearer token, no Origin/Referer/CSRF."""
+
+    def test_valid_token_without_origin_or_referer_succeeds(self, client, db_session):
+        """Valid Device Token without Origin/Referer returns 200."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativeok@example.com"
+        )
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 0,
+            "agent_version": "1.0.0",
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 200
+
+    def test_valid_token_without_referer_succeeds(self, client, db_session):
+        """Referer is not required (only Authorization is sent)."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativenoreferer@example.com"
+        )
+
+        # TestClient sends no Referer by default
+        response = client.post("/heartbeat", json={
+            "policy_version": 0
+        }, headers={
+            "Authorization": f"Bearer {device_token}",
+            "Origin": ALLOWED_ORIGIN,
+        })
+
+        assert response.status_code == 200
+
+    def test_valid_token_with_only_referer_succeeds(self, client, db_session):
+        """No Origin header (Referer alone present) still succeeds."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativeonlyreferer@example.com"
+        )
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 0
+        }, headers={
+            "Authorization": f"Bearer {device_token}",
+            "Referer": ALLOWED_ORIGIN + "/",
+        })
+
+        assert response.status_code == 200
+
+    def test_invalid_token_without_origin_returns_401_and_does_not_update_device(
+        self, client, db_session
+    ):
+        """Invalid token (native shape) is rejected and mutates nothing."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativeinvalid@example.com"
+        )
+        device = db_session.get(Device, device_id)
+        device.agent_version = "1.0.0"
+        device.applied_policy_version = 3
+        db_session.commit()
+        last_seen_before = device.last_seen_at
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 9,
+            "agent_version": "evil",
+        }, headers=_native_agent_headers("invalid-token"))
+
+        assert response.status_code == 401
+        db_session.refresh(device)
+        assert device.agent_version == "1.0.0"
+        assert device.applied_policy_version == 3
+        assert device.last_seen_at == last_seen_before
+
+    def test_missing_token_without_origin_returns_401_and_does_not_update_device(
+        self, client, db_session
+    ):
+        """Missing token (native shape) is rejected and mutates nothing."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativemissing@example.com"
+        )
+        device = db_session.get(Device, device_id)
+        device.agent_version = "1.0.0"
+        device.applied_policy_version = 3
+        db_session.commit()
+        last_seen_before = device.last_seen_at
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 9,
+            "agent_version": "evil",
+        }, headers={})
+
+        assert response.status_code == 401
+        db_session.refresh(device)
+        assert device.agent_version == "1.0.0"
+        assert device.applied_policy_version == 3
+        assert device.last_seen_at == last_seen_before
+
+    def test_invalid_request_body_does_not_update_device(self, client, db_session):
+        """A request failing validation (422) mutates nothing."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "nativebadbody@example.com"
+        )
+        device = db_session.get(Device, device_id)
+        device.agent_version = "1.0.0"
+        device.applied_policy_version = 3
+        db_session.commit()
+        last_seen_before = device.last_seen_at
+
+        response = client.post("/heartbeat", json={
+            "policy_version": -1,
+            "agent_version": "evil",
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 422
+        db_session.refresh(device)
+        assert device.agent_version == "1.0.0"
+        assert device.applied_policy_version == 3
+        assert device.last_seen_at == last_seen_before
+
+
+class TestHeartbeatPolicyUpdatedLogic:
+    """policy_updated is computed from the pre-request recorded version."""
+
+    def _set_applied_version(self, db_session, device_id, version):
+        device = db_session.get(Device, device_id)
+        device.applied_policy_version = version
+        db_session.commit()
+        return device
+
+    def _add_active_policy(self, db_session, child_id, version):
+        policy = Policy(
+            id=f"policy-v{version}", child_id=child_id, name=f"Policy v{version}",
+            version=version, is_active=True,
+            weekday_limit_min=60, weekend_limit_min=120,
+        )
+        db_session.add(policy)
+        db_session.commit()
+        return policy
+
+    def test_applied_v1_backend_v2_reports_update(self, client, db_session):
+        """Recorded v1 + active v2 + Agent reports v1 -> policy_updated."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "policyv1v2@example.com"
+        )
+        self._set_applied_version(db_session, device_id, 1)
+        self._add_active_policy(db_session, child_id, 2)
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 1
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["policy_version"] == 2
+        assert data["policy_updated"] is True
+
+    def test_applied_latest_reports_no_update(self, client, db_session):
+        """Recorded version == latest active version -> no update."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "policylatest@example.com"
+        )
+        self._set_applied_version(db_session, device_id, 2)
+        self._add_active_policy(db_session, child_id, 2)
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 2
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["policy_version"] == 2
+        assert data["policy_updated"] is False
+
+    def test_claimed_latest_version_does_not_mask_update(self, client, db_session):
+        """The version claimed in this request is not proof of application.
+
+        Recorded v1 + active v2, but the request claims v2: the update
+        signal is still reported because it is computed from the
+        pre-request recorded state. (Under the old logic the claimed
+        version was stored first and this signal was lost.)
+        """
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "policyclaimed@example.com"
+        )
+        device = self._set_applied_version(db_session, device_id, 1)
+        self._add_active_policy(db_session, child_id, 2)
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 2,
+            "is_locked": True,
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["policy_version"] == 2
+        assert data["policy_updated"] is True
+
+        # Reported version is still stored as telemetry (existing
+        # semantics), but Parent-authoritative state is untouched.
+        db_session.refresh(device)
+        assert device.applied_policy_version == 2
+        assert device.is_locked is False
+
+    def test_no_active_policy_reports_no_update_when_on_zero(self, client, db_session):
+        """No active policy: latest is 0, recorded 0 -> no update."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "policynone@example.com"
+        )
+
+        response = client.post("/heartbeat", json={
+            "policy_version": 0
+        }, headers=_native_agent_headers(device_token))
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["policy_version"] == 0
+        assert data["policy_updated"] is False
+
+
+class TestDashboardCsrfUnaffected:
+    """Removing Origin from Heartbeat must not weaken Dashboard CSRF.
+
+    Dashboard cookie-session endpoints still go through require_csrf
+    (Origin validation + X-CSRF-Token) in api/auth.py.
+    """
+
+    def test_dashboard_mutation_without_csrf_token_still_rejected(self, client, db_session):
+        """POST /children with Origin but no CSRF header -> 403."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "dashcsrf@example.com"
+        )
+        client.cookies.pop("ogk_csrf", None)
+
+        response = client.post("/children", json={
+            "name": "No CSRF Child"
+        }, headers={"Origin": ALLOWED_ORIGIN})
+
+        assert response.status_code == 403
+        assert "CSRF token required" in response.json()["detail"]
+
+    def test_dashboard_mutation_with_invalid_origin_still_rejected(self, client, db_session):
+        """POST /children with a valid CSRF header but evil Origin -> 403."""
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "dashorigin@example.com"
+        )
+
+        response = client.post("/children", json={
+            "name": "Bad Origin Child"
+        }, headers={**headers, "Origin": "http://evil.com"})
+
+        assert response.status_code == 403
+        assert "Invalid origin" in response.json()["detail"]

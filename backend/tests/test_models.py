@@ -553,15 +553,15 @@ class TestModelImportsAndMetadata:
         assert utc_now is not None
         assert EVENT_TYPES is not None
 
-    def test_base_metadata_has_9_tables(self):
-        """Base.metadata contains all 9 tables (including sessions)."""
+    def test_base_metadata_has_10_tables(self):
+        """Base.metadata contains all 10 tables (including sessions and commands)."""
         import backend.app.models
         from backend.app.core.database import Base
         tables = set(Base.metadata.tables.keys())
         expected = {
             "parents", "children", "devices", "policies",
             "events", "audit_logs", "pairing_codes", "access_requests",
-            "sessions"
+            "sessions", "commands",
         }
         assert tables == expected
 

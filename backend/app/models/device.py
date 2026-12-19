@@ -14,6 +14,7 @@ from backend.app.models.types import UTCDateTime, utc_now
 if TYPE_CHECKING:
     from backend.app.models.access_request import AccessRequest
     from backend.app.models.child import Child
+    from backend.app.models.command import Command
     from backend.app.models.event import Event
 
 
@@ -37,6 +38,7 @@ class Device(Base):
     agent_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
     device_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     lock_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
     paused_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
@@ -52,4 +54,7 @@ class Device(Base):
     events: Mapped[list[Event]] = relationship("Event", back_populates="device", cascade="all, delete-orphan")
     access_requests: Mapped[list[AccessRequest]] = relationship(
         "AccessRequest", back_populates="device", cascade="all, delete-orphan"
+    )
+    commands: Mapped[list[Command]] = relationship(
+        "Command", back_populates="device", cascade="all, delete-orphan"
     )

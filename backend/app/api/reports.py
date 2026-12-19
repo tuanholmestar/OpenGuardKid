@@ -1,0 +1,463 @@
+"""Reports API routes for the Dashboard."""
+
+from fastapi import APIRouter, Depends, Query, HTTPException
+from sqlalchemy import select, func, and_, case, extract
+from sqlalchemy.orm import Session
+from datetime import datetime, date, timezone, timedelta
+from typing import Optional, List, Dict, Any
+
+from backend.app.core.database import get_db
+from backend.app.models import Event, Child, Policy, Device, AccessRequest
+from backend.app.api.auth import get_current_parent
+from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.retention import run_retention
+
+router = APIRouter(prefix="/reports", tags=["Reports"])
+
+AuthTuple = tuple["AuthService", "Parent"]
+
+
+def _parse_date(value: Optional[str]) -> Optional[date]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).date()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid date format, use ISO 8601")
+
+
+@router.get(
+    "/usage/daily",
+    summary="Daily usage report per child (minutes)",
+)
+def usage_daily(
+    child_id: str = Query(..., description="Child ID"),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    d_start = _parse_date(start_date)
+    d_end = _parse_date(end_date)
+
+    query = select(
+        func.strftime("%Y-%m-%d", Event.ts).label("day"),
+        func.sum(Event.duration_sec).label("duration_sec"),
+        func.count(Event.id).label("event_count"),
+    ).where(Event.child_id == child_id, Event.type == "app_start")
+
+    if d_start:
+        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    query = query.group_by(func.strftime("%Y-%m-%d", Event.ts)).order_by(func.strftime("%Y-%m-%d", Event.ts))
+
+    rows = db.execute(query).all()
+    return {
+        "child_id": child_id,
+        "daily_usage": [
+            {
+                "day": row.day,
+                "duration_min": round((row.duration_sec or 0) / 60, 2),
+                "event_count": row.event_count,
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.get(
+    "/usage/weekly",
+    summary="Weekly usage report per child (minutes)",
+)
+def usage_weekly(
+    child_id: str = Query(..., description="Child ID"),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    d_start = _parse_date(start_date)
+    d_end = _parse_date(end_date)
+
+    query = select(
+        func.strftime("%Y-%W", Event.ts).label("week"),
+        func.sum(Event.duration_sec).label("duration_sec"),
+        func.count(Event.id).label("event_count"),
+    ).where(Event.child_id == child_id, Event.type == "app_start")
+
+    if d_start:
+        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    query = query.group_by(func.strftime("%Y-%W", Event.ts)).order_by(func.strftime("%Y-%W", Event.ts))
+
+    rows = db.execute(query).all()
+    return {
+        "child_id": child_id,
+        "weekly_usage": [
+            {
+                "week": row.week,
+                "duration_min": round((row.duration_sec or 0) / 60, 2),
+                "event_count": row.event_count,
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.get(
+    "/top-apps",
+    summary="Top 10 applications by usage duration",
+)
+def top_apps(
+    child_id: str = Query(..., description="Child ID"),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    d_start = _parse_date(start_date)
+    d_end = _parse_date(end_date)
+
+    query = select(
+        Event.subject.label("app"),
+        func.sum(Event.duration_sec).label("duration_sec"),
+        func.count(Event.id).label("count"),
+    ).where(Event.child_id == child_id, Event.type == "app_start")
+
+    if d_start:
+        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    query = query.group_by(Event.subject).order_by(func.sum(Event.duration_sec).desc()).limit(10)
+
+    rows = db.execute(query).all()
+    return {
+        "child_id": child_id,
+        "top_apps": [
+            {"app": row.app, "duration_min": round((row.duration_sec or 0) / 60, 2), "count": row.count}
+            for row in rows
+        ],
+    }
+
+
+@router.get(
+    "/top-domains",
+    summary="Top 10 domains by query count",
+)
+def top_domains(
+    child_id: str = Query(..., description="Child ID"),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    d_start = _parse_date(start_date)
+    d_end = _parse_date(end_date)
+
+    query = select(
+        Event.subject.label("domain"),
+        func.count(Event.id).label("count"),
+    ).where(Event.child_id == child_id, Event.type.in_(["domain_query", "blocked_domain"]))
+
+    if d_start:
+        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    query = query.group_by(Event.subject).order_by(func.count(Event.id).desc()).limit(10)
+
+    rows = db.execute(query).all()
+    return {
+        "child_id": child_id,
+        "top_domains": [
+            {"domain": row.domain, "count": row.count}
+            for row in rows
+        ],
+    }
+
+
+@router.get(
+    "/blocked-count",
+    summary="Count of blocked events (apps and domains)",
+)
+def blocked_count(
+    child_id: str = Query(..., description="Child ID"),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    d_start = _parse_date(start_date)
+    d_end = _parse_date(end_date)
+
+    query = select(func.count(Event.id)).where(
+        Event.child_id == child_id,
+        Event.type.in_(["blocked_app", "blocked_domain"]),
+    )
+
+    if d_start:
+        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    total = db.execute(query).scalar() or 0
+    return {"child_id": child_id, "blocked_count": total}
+
+
+@router.get(
+    "/quota-usage",
+    summary="Quota usage vs active policy limits",
+)
+def quota_usage(
+    child_id: str = Query(..., description="Child ID"),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    policy = db.execute(
+        select(Policy).where(Policy.child_id == child_id, Policy.is_active == True)  # noqa: E712
+    ).scalar_one_or_none()
+
+    now = datetime.now(timezone.utc)
+    today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    weekday = now.weekday()  # 0=Mon .. 6=Sun
+
+    used_today_sec = db.execute(
+        select(func.sum(Event.duration_sec)).where(
+            Event.child_id == child_id,
+            Event.type == "app_start",
+            Event.ts >= today_start,
+        )
+    ).scalar() or 0
+
+    limit_min = policy.weekday_limit_min if weekday < 5 else policy.weekend_limit_min if policy else 0
+    limit_sec = limit_min * 60
+
+    return {
+        "child_id": child_id,
+        "policy_version": policy.version if policy else 0,
+        "used_today_min": round(used_today_sec / 60, 2),
+        "limit_min": limit_min,
+        "remaining_min": round(max(limit_sec - used_today_sec, 0) / 60, 2),
+        "exceeded": used_today_sec > limit_sec,
+    }
+
+
+@router.get(
+    "/child-activity",
+    summary="Overall child activity summary",
+)
+def child_activity(
+    child_id: str = Query(..., description="Child ID"),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    total_events = db.execute(
+        select(func.count(Event.id)).where(Event.child_id == child_id)
+    ).scalar() or 0
+
+    by_type = db.execute(
+        select(Event.type, func.count(Event.id)).where(Event.child_id == child_id).group_by(Event.type)
+    ).all()
+
+    last_event = db.execute(
+        select(Event.ts).where(Event.child_id == child_id).order_by(Event.ts.desc()).limit(1)
+    ).scalar_one_or_none()
+
+    return {
+        "child_id": child_id,
+        "child_name": child.name,
+        "total_events": total_events,
+        "events_by_type": {row[0]: row[1] for row in by_type},
+        "last_event_at": last_event.isoformat() if last_event else None,
+    }
+
+
+@router.get(
+    "/device-status",
+    summary="Device status overview for all children of parent",
+)
+def device_status(
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+
+    from backend.app.services.ownership import get_devices_for_parent
+    devices = get_devices_for_parent(db, parent.id)
+
+    now = datetime.now(timezone.utc)
+    result = []
+    for device in devices:
+        online = False
+        if device.last_seen_at:
+            delta = now - device.last_seen_at
+            online = delta < timedelta(minutes=5)
+        result.append({
+            "id": device.id,
+            "child_id": device.child_id,
+            "name": device.name,
+            "online": online,
+            "is_locked": device.is_locked,
+            "is_active": device.is_active,
+            "last_seen_at": device.last_seen_at.isoformat() if device.last_seen_at else None,
+            "applied_policy_version": device.applied_policy_version,
+        })
+
+    return {"devices": result}
+
+
+@router.get(
+    "/unlock-requests",
+    summary="Pending unlock / extra-time access requests",
+)
+def unlock_requests(
+    child_id: Optional[str] = Query(default=None, description="Optional child ID filter"),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+
+    query = select(AccessRequest).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+    count_query = select(func.count(AccessRequest.id)).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+
+    if child_id:
+        try:
+            get_child_for_parent(db, child_id, parent.id)
+        except OwnershipError:
+            raise HTTPException(status_code=404, detail="Child not found")
+        query = query.where(AccessRequest.child_id == child_id)
+        count_query = count_query.where(AccessRequest.child_id == child_id)
+
+    query = query.order_by(AccessRequest.created_at.desc())
+
+    rows = db.execute(query).all()
+    total = db.execute(count_query).scalar() or 0
+
+    return {
+        "total": total,
+        "requests": [
+            {
+                "id": r.id,
+                "child_id": r.child_id,
+                "device_id": r.device_id,
+                "request_type": r.request_type,
+                "requested_value": r.requested_value,
+                "reason": r.reason,
+                "status": r.status,
+                "parent_reply": r.parent_reply,
+                "handled_by": r.handled_by,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get(
+    "/audit-history",
+    summary="Audit history (alias to audit logs)",
+)
+def audit_history(
+    action: Optional[str] = Query(default=None),
+    child_id: Optional[str] = Query(default=None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    _, parent = auth
+
+    from backend.app.services.audit_log import get_audit_logs
+
+    filters: Dict[str, Any] = {}
+    if action:
+        filters["action"] = action
+    if child_id:
+        filters["child_id"] = child_id
+
+    logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
+
+    return {
+        "logs": [
+            {
+                "id": log.id,
+                "actor": log.actor,
+                "action": log.action,
+                "target_type": log.target_type,
+                "target_id": log.target_id,
+                "old_value": log.old_value,
+                "new_value": log.new_value,
+                "created_at": log.created_at.isoformat() if log.created_at else None,
+            }
+            for log in logs
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@router.post(
+    "/retention/run",
+    summary="Run data retention: delete events older than 90 days",
+)
+def run_data_retention(
+    retention_days: int = Query(90, ge=1, description="Retention period in days"),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Run data retention. Deletes events older than retention_days."""
+    _, parent = auth
+    deleted = run_retention(db, retention_days=retention_days)
+    return {
+        "deleted_events": deleted,
+        "retention_days": retention_days,
+    }

@@ -1,0 +1,301 @@
+"""Tests for Reports, Access Requests, and Data Retention endpoints."""
+
+import pytest
+from fastapi.testclient import TestClient
+from datetime import datetime, timezone, timedelta
+
+from backend.app.models import Parent, Child, Device, Event, Policy, AccessRequest
+from backend.app.services.auth import _hash_token
+
+ALLOWED_ORIGIN = "http://localhost:5173"
+REGISTER_EMAIL = "reports-parent@example.com"
+REGISTER_PASSWORD = "ReportsPass123"
+
+
+def _register_and_login(client: TestClient) -> dict:
+    client.post("/auth/register", json={
+        "full_name": "Reports Parent",
+        "email": REGISTER_EMAIL,
+        "password": REGISTER_PASSWORD,
+        "confirm_password": REGISTER_PASSWORD,
+        "consent_accepted": True,
+    }, headers={"Origin": ALLOWED_ORIGIN})
+    client.post("/auth/login", json={
+        "email": REGISTER_EMAIL,
+        "password": REGISTER_PASSWORD,
+    }, headers={"Origin": ALLOWED_ORIGIN})
+    csrf = client.cookies.get("ogk_csrf", "")
+    return {"Origin": ALLOWED_ORIGIN, "X-CSRF-Token": csrf}
+
+
+def _setup(db_session, client):
+    """Register parent via client, create child/device/policy in db_session linked to that parent."""
+    headers = _register_and_login(client)
+    parent = db_session.query(Parent).filter(Parent.email == REGISTER_EMAIL).first()
+    child = Child(id="rep-child", parent_id=parent.id, name="Rep Child", age=8)
+    db_session.add(child)
+    db_session.commit()
+    db_session.refresh(child)
+    device = Device(id="rep-dev", child_id=child.id, name="Rep Device",
+                    device_token_hash=_hash_token("rep-token"), is_active=True)
+    db_session.add(device)
+    policy = Policy(id="rep-pol", child_id=child.id, name="Rep Policy", version=1,
+                    is_active=True, weekday_limit_min=60, weekend_limit_min=120)
+    db_session.add(policy)
+    db_session.commit()
+    db_session.refresh(device)
+    return headers, child, device, policy
+
+
+class TestReports:
+    def test_usage_daily(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        for i in range(3):
+            db_session.add(Event(
+                ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+                type="app_start", subject=f"App{i}", duration_sec=60 * (i + 1),
+                policy_id=policy.id,
+            ))
+        db_session.commit()
+
+        response = client.get(f"/reports/usage/daily?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["child_id"] == child.id
+        assert len(data["daily_usage"]) >= 1
+
+    def test_usage_weekly(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(Event(
+            ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+            type="app_start", subject="App", duration_sec=120, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        response = client.get(f"/reports/usage/weekly?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        assert "weekly_usage" in response.json()
+
+    def test_top_apps(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        for i in range(5):
+            db_session.add(Event(
+                ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+                type="app_start", subject=f"App{i % 3}", duration_sec=60, policy_id=policy.id,
+            ))
+        db_session.commit()
+
+        response = client.get(f"/reports/top-apps?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        assert len(response.json()["top_apps"]) <= 10
+
+    def test_top_domains(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(Event(
+            ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+            type="domain_query", subject="example.com", duration_sec=0, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        response = client.get(f"/reports/top-domains?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        assert any(d["domain"] == "example.com" for d in response.json()["top_domains"])
+
+    def test_blocked_count(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(Event(
+            ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+            type="blocked_app", subject="BadApp", duration_sec=0, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        response = client.get(f"/reports/blocked-count?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        assert response.json()["blocked_count"] >= 1
+
+    def test_quota_usage(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(Event(
+            ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+            type="app_start", subject="App", duration_sec=1200, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        response = client.get(f"/reports/quota-usage?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert "used_today_min" in data
+        assert "limit_min" in data
+
+    def test_child_activity(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.get(f"/reports/child-activity?child_id={child.id}", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["child_id"] == child.id
+        assert "total_events" in data
+
+    def test_device_status(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.get("/reports/device-status", headers=headers)
+        assert response.status_code == 200
+        assert any(d["id"] == device.id for d in response.json()["devices"])
+
+    def test_audit_history(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.get("/reports/audit-history", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert "logs" in data
+        assert "total" in data
+
+    def test_reports_other_parent_404(self, client, db_session):
+        headers = _register_and_login(client)
+        response = client.get("/reports/usage/daily?child_id=nonexistent-child", headers=headers)
+        assert response.status_code == 404
+
+
+class TestAccessRequests:
+    def test_create_access_request(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.post("/access-requests", params={
+            "child_id": child.id, "device_id": device.id,
+            "request_type": "extra_time", "requested_value": "30",
+            "reason": "Need more time for homework",
+        }, headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 201
+        data = response.json()
+        assert data["status"] == "pending"
+        assert data["request_type"] == "extra_time"
+        # Persisted device_id must equal the authenticated device id.
+        ar = db_session.query(AccessRequest).filter(AccessRequest.child_id == child.id).first()
+        assert ar is not None
+        assert ar.device_id == device.id
+
+    def test_create_access_request_mismatched_device_id(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.post("/access-requests", params={
+            "child_id": child.id, "device_id": "nonexistent-device",
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 403
+        # No AccessRequest must be persisted after rejection.
+        assert db_session.query(AccessRequest).filter(
+            AccessRequest.child_id == child.id
+        ).count() == 0
+
+    def test_create_access_request_another_child(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        # A second child owned by the same parent, different device.
+        other_child = Child(id="rep-child-2", parent_id=child.parent_id, name="Rep Child 2", age=6)
+        db_session.add(other_child)
+        db_session.commit()
+
+        response = client.post("/access-requests", params={
+            "child_id": other_child.id, "device_id": device.id,
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer rep-token"})
+        # The authenticated device does not belong to the other child.
+        assert response.status_code == 403
+        assert db_session.query(AccessRequest).count() == 0
+
+    def test_create_access_request_revoked_device(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        revoked = Device(id="rep-revoked", child_id=child.id, name="Revoked",
+                         device_token_hash=_hash_token("revoked-token"), is_active=False)
+        db_session.add(revoked)
+        db_session.commit()
+
+        response = client.post("/access-requests", params={
+            "child_id": child.id, "device_id": revoked.id,
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer revoked-token"})
+        assert response.status_code == 401
+        assert db_session.query(AccessRequest).count() == 0
+
+    def test_create_access_request_wrong_device_child(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+
+        response = client.post("/access-requests", params={
+            "child_id": "other-child", "device_id": device.id,
+            "request_type": "extra_time", "requested_value": "30", "reason": "x",
+        }, headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 403
+
+    def test_list_access_requests(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(AccessRequest(id="ar-1", child_id=child.id, device_id=device.id,
+                                     request_type="extra_time", requested_value="30",
+                                     reason="x", status="pending"))
+        db_session.commit()
+
+        response = client.get("/access-requests", headers=headers)
+        assert response.status_code == 200
+        assert response.json()["total"] >= 1
+
+    def test_resolve_access_request(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        ar = AccessRequest(id="ar-2", child_id=child.id, device_id=device.id,
+                           request_type="extra_time", requested_value="30", reason="x",
+                           status="pending")
+        db_session.add(ar)
+        db_session.commit()
+
+        response = client.patch("/access-requests/ar-2", params={
+            "status": "approved", "parent_reply": "Granted",
+        }, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["status"] == "approved"
+
+    def test_resolve_access_request_other_parent_404(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        ar = AccessRequest(id="ar-3", child_id=child.id, device_id=device.id,
+                           request_type="extra_time", requested_value="30", reason="x",
+                           status="pending")
+        db_session.add(ar)
+        db_session.commit()
+
+        # Log out parent1 so we can authenticate as a different parent
+        client.post("/auth/logout", headers=headers)
+
+        client.post("/auth/register", json={
+            "full_name": "Other3", "email": "other3@example.com",
+            "password": "OtherPass123", "confirm_password": "OtherPass123",
+            "consent_accepted": True,
+        }, headers={"Origin": ALLOWED_ORIGIN})
+        csrf = client.cookies.get("ogk_csrf", "")
+        other_headers = {"Origin": ALLOWED_ORIGIN, "X-CSRF-Token": csrf}
+
+        response = client.patch("/access-requests/ar-3", params={"status": "approved"},
+                                headers=other_headers)
+        assert response.status_code == 404
+
+
+class TestRetention:
+    def test_run_retention_deletes_old_events(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        old_ts = datetime.now(timezone.utc) - timedelta(days=100)
+        db_session.add(Event(
+            ts=old_ts, device_id=device.id, child_id=child.id,
+            type="app_start", subject="OldApp", duration_sec=10, policy_id=policy.id,
+        ))
+        db_session.add(Event(
+            ts=datetime.now(timezone.utc), device_id=device.id, child_id=child.id,
+            type="app_start", subject="NewApp", duration_sec=10, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        response = client.post("/reports/retention/run?retention_days=90", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["deleted_events"] >= 1
+
+        old_still = db_session.query(Event).filter(Event.subject == "OldApp").first()
+        new_still = db_session.query(Event).filter(Event.subject == "NewApp").first()
+        assert old_still is None
+        assert new_still is not None

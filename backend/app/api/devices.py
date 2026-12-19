@@ -1,5 +1,7 @@
 """Devices API routes."""
 
+import secrets
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,6 +25,7 @@ from backend.app.services.ownership import (
 )
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
+from backend.app.models import Command
 
 router = APIRouter(prefix="/devices", tags=["Devices"])
 
@@ -305,7 +308,6 @@ def send_device_command(
         feedback_title = "Bonus Time Granted"
         feedback_detail = f"15 minutes bonus time granted for device '{device.name}'."
     elif data.command == "pause_2h":
-        from datetime import datetime, timezone, timedelta
         device.paused_until = datetime.now(timezone.utc) + timedelta(hours=2)
         feedback_title = "Device Paused"
         feedback_detail = f"Device '{device.name}' paused for 2 hours."
@@ -332,6 +334,25 @@ def send_device_command(
         old_value=old_value,
         new_value=new_value,
     )
+
+    # Create command record for tracking and Agent acknowledgement
+    command_id = secrets.token_urlsafe(24)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    command = Command(
+        id=command_id,
+        device_id=device.id,
+        command_type=data.command,
+        status="pending",
+        parameters_json={
+            "message": data.message,
+            "child_id": data.child_id,
+        },
+        issued_by=parent.id,
+        expires_at=expires_at,
+    )
+    db.add(command)
+    db.commit()
+    db.refresh(device)
 
     # Return response with dashboard state placeholder
     return DeviceCommandResponse(

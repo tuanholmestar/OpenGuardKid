@@ -44,6 +44,24 @@ def _generate_mismatched_keys():
     return base64.b64encode(private_pem).decode(), base64.b64encode(public_pem).decode()
 
 
+@pytest.fixture(autouse=True)
+def _restore_dev_config():
+    """Restore development config after each test so later modules are unaffected."""
+    yield
+    import os
+    from importlib import reload
+    os.environ["ENVIRONMENT"] = "development"
+    os.environ.pop("POLICY_ED25519_PRIVATE_KEY_B64", None)
+    os.environ.pop("POLICY_ED25519_PUBLIC_KEY_B64", None)
+    os.environ.pop("POLICY_SIGNING_KEY_ID", None)
+    os.environ["POLICY_SIGNING_SECRET"] = "dev-policy-secret-change-in-production"
+    os.environ["ALLOWED_ORIGINS"] = "http://localhost:5173,http://127.0.0.1:5173"
+    import backend.app.core.config as config_module
+    import backend.app.services.policy_integrity as integrity_module
+    reload(config_module)
+    reload(integrity_module)
+
+
 class TestProductionEd25519Validation:
     """Tests for production Ed25519 startup validation."""
 

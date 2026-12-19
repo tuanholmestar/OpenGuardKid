@@ -8,6 +8,8 @@ from backend.app.models.audit_log import AuditLog
 
 from backend.app.models.child import Child
 
+from backend.app.models.command import Command
+
 from backend.app.models.device import Device
 
 from backend.app.models.event import EVENT_TYPES, Event
@@ -31,6 +33,8 @@ __all__ = [
     "AuditLog",
 
     "Child",
+
+    "Command",
 
     "Device",
 

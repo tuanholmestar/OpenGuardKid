@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from backend.app.core.database import Base
@@ -51,6 +51,18 @@ class Event(Base):
         Index("ix_events_device_ts", "device_id", "ts"),
         Index("ix_events_policy_id", "policy_id"),
         Index("ix_events_type", "type"),
+        # Device-scoped partial uniqueness for idempotency keys. Only rows
+        # with a non-null idempotency_key participate; events without a key
+        # are never considered duplicates of one another. The composite
+        # (device_id, idempotency_key) scope prevents one device from ever
+        # resolving another device's idempotency key.
+        Index(
+            "uq_events_device_idempotency_key",
+            "device_id",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     # Internal SQLite surrogate primary key; excluded from the 7-field Event API schema.
@@ -68,6 +80,9 @@ class Event(Base):
     duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     policy_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("policies.id", ondelete="RESTRICT"), nullable=False
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
     )
 
     device: Mapped[Device] = relationship("Device", back_populates="events")
