@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Download,
   FileText,
   Loader2,
+  RefreshCw,
   Shield,
   Trash2,
   X,
@@ -22,8 +25,31 @@ import {
 } from 'recharts';
 import { apiClient } from '../services/apiClient';
 
+const EVENT_TYPE_OPTIONS = [
+  { value: 'all', label: 'Tất cả loại sự kiện' },
+  { value: 'app_start', label: 'app_start (Mở ứng dụng)' },
+  { value: 'app_end', label: 'app_end (Đóng ứng dụng)' },
+  { value: 'app_blocked', label: 'app_blocked (Chặn ứng dụng)' },
+  { value: 'domain_visit', label: 'domain_visit (Truy cập tên miền)' },
+  { value: 'domain_blocked', label: 'domain_blocked (Chặn tên miền)' },
+  { value: 'idle_start', label: 'idle_start (Nghỉ > 5p)' },
+  { value: 'locked', label: 'locked (Khóa máy)' },
+  { value: 'unlock_request', label: 'unlock_request (Trẻ gửi yêu cầu)' },
+  { value: 'override_granted', label: 'override_granted (Phụ huynh cấp phép)' },
+];
+
 export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, onStateChange }) {
   const { report } = activeChild;
+
+  // Live Event API Feed state
+  const [events, setEvents] = useState([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsError, setEventsError] = useState('');
+  const [eventTypeFilter, setEventTypeFilter] = useState('all');
+
+  // Export & Error state
+  const [exportingType, setExportingType] = useState(null);
+  const [actionError, setActionError] = useState('');
 
   // 2-step delete confirmation Modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -33,7 +59,45 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
 
+  const loadEvents = useCallback(async () => {
+    setEventsLoading(true);
+    setEventsError('');
+    try {
+      const res = await apiClient.getEvents({
+        childId: activeChild.id,
+        type: eventTypeFilter,
+        pageSize: 50,
+      });
+      setEvents(Array.isArray(res?.events) ? res.events : []);
+    } catch (err) {
+      setEventsError(err.message || 'Không thể tải sự kiện từ Event API.');
+    } finally {
+      setEventsLoading(false);
+    }
+  }, [activeChild.id, eventTypeFilter]);
+
+  useEffect(() => {
+    loadEvents();
+  }, [loadEvents]);
+
+  const handleExport = async (kind) => {
+    setActionError('');
+    setExportingType(kind);
+    try {
+      if (kind === 'csv') {
+        await apiClient.exportReportCsv(activeChild.id, activeChild);
+      } else {
+        await apiClient.exportReportPdf(activeChild.id, activeChild);
+      }
+    } catch (err) {
+      setActionError(err.message || `Không thể xuất báo cáo ${kind.toUpperCase()}.`);
+    } finally {
+      setExportingType(null);
+    }
+  };
+
   const openDeleteModal = () => {
+    setActionError('');
     setDeleteStep(1);
     setAckChecked(false);
     setConfirmPhrase('');
@@ -44,13 +108,20 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
     e.preventDefault();
     if (confirmPhrase.trim() !== 'XOA DU LIEU') return;
     setDeleting(true);
+    setActionError('');
     try {
-      const res = await apiClient.deleteChildData(activeChild.id, activeDevice.id);
+      const res = await apiClient.deleteChildData(activeChild.id, activeDevice?.id || '');
       if (res.state) onStateChange(res.state);
+      setEvents([]);
       setDeleteModalOpen(false);
       setDeleteFeedback(
-        `Đã xóa toàn bộ lịch sử hoạt động của ${activeChild.name} trên OGK-Server và xếp hàng lệnh xóa bộ đệm SQLite trên ${activeDevice.name}.`
+        activeDevice
+          ? `Đã xóa toàn bộ lịch sử hoạt động của ${activeChild.name} trên OGK-Server và xếp hàng lệnh xóa bộ đệm SQLite trên ${activeDevice.name}.`
+          : `Đã xóa toàn bộ lịch sử hoạt động của ${activeChild.name} trên OGK-Server.`
       );
+    } catch (err) {
+      setActionError(err.message || 'Không thể xóa dữ liệu lúc này.');
+      setDeleteModalOpen(false);
     } finally {
       setDeleting(false);
     }
@@ -75,19 +146,29 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => apiClient.exportReportCsv(activeChild.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium shadow-sm transition-colors"
+            disabled={exportingType !== null}
+            onClick={() => handleExport('csv')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs sm:text-sm font-medium shadow-sm transition-colors"
           >
-            <Download className="w-4 h-4 text-emerald-600" />
+            {exportingType === 'csv' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+            ) : (
+              <Download className="w-4 h-4 text-emerald-600" />
+            )}
             Xuất báo cáo CSV
           </button>
 
           <button
             type="button"
-            onClick={() => apiClient.exportReportPdf(activeChild.id)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium shadow-sm transition-colors"
+            disabled={exportingType !== null}
+            onClick={() => handleExport('pdf')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs sm:text-sm font-medium shadow-sm transition-colors"
           >
-            <FileText className="w-4 h-4 text-indigo-600" />
+            {exportingType === 'pdf' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+            ) : (
+              <FileText className="w-4 h-4 text-indigo-600" />
+            )}
             Xuất báo cáo PDF
           </button>
 
@@ -101,6 +182,22 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
           </button>
         </div>
       </div>
+
+      {/* Action Error Banner */}
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs sm:text-sm text-rose-800 flex items-start justify-between gap-2"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{actionError}</span>
+          </div>
+          <button type="button" onClick={() => setActionError('')} className="hover:opacity-70">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Delete Feedback Banner */}
       {deleteFeedback && (
@@ -270,6 +367,123 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
         </section>
       </div>
 
+      {/* Live Event API Feed (F3 — 7-field NT2 schema) */}
+      <section className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div className="p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Activity className="w-5 h-5 text-indigo-600" />
+              Luồng sự kiện từ Event API (Tối đa 7 trường — NT2)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Dữ liệu trực tiếp từ <code>GET /events</code> theo schema F3: <code>event_id, device_id, child_id, ts, type, subject, duration_sec</code>.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={eventTypeFilter}
+              onChange={(e) => setEventTypeFilter(e.target.value)}
+              aria-label="Lọc loại sự kiện"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {EVENT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={loadEvents}
+              disabled={eventsLoading}
+              title="Tải lại sự kiện"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${eventsLoading ? 'animate-spin' : ''}`} />
+              Tải lại
+            </button>
+          </div>
+        </div>
+
+        {eventsLoading ? (
+          <div className="p-8 text-center text-xs sm:text-sm text-slate-500 flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+            <span>Đang tải luồng sự kiện...</span>
+          </div>
+        ) : eventsError ? (
+          <div className="p-6 text-center space-y-2.5">
+            <p className="text-xs sm:text-sm text-rose-700 flex items-center justify-center gap-1.5">
+              <AlertCircle className="w-4 h-4" />
+              <span>{eventsError}</span>
+            </p>
+            <button
+              type="button"
+              onClick={loadEvents}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+            >
+              Thử lại
+            </button>
+          </div>
+        ) : events.length === 0 ? (
+          <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
+            Chưa có sự kiện nào phù hợp với bộ lọc hiện tại.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-xs sm:text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">Thời điểm (ts)</th>
+                  <th className="px-4 py-2.5">Loại (type)</th>
+                  <th className="px-4 py-2.5">Đối tượng (subject)</th>
+                  <th className="px-4 py-2.5">Thiết bị (device_id)</th>
+                  <th className="px-4 py-2.5 text-right">Thời lượng</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {events.map((ev) => {
+                  const isBlocked = ev.type === 'app_blocked' || ev.type === 'domain_blocked' || ev.type === 'locked';
+                  const isOverride = ev.type === 'override_granted' || ev.type === 'unlock_request';
+                  const tsText =
+                    typeof ev.ts === 'number'
+                      ? new Date(ev.ts * 1000).toLocaleString('vi-VN')
+                      : String(ev.ts || '');
+                  return (
+                    <tr key={ev.event_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {tsText}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold ${
+                            isBlocked
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : isOverride
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                          }`}
+                        >
+                          {ev.type}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs text-slate-800">
+                        {ev.subject}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        {ev.device_id}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {ev.duration_sec}s
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Audit Log Table (NT5) */}
       <section className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
         <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -297,24 +511,32 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {auditLogs.map((log) => (
-                <tr key={log.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                    {log.actor}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
-                    {log.timestamp}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                    {log.ip}
-                  </td>
-                  <td className="px-4 py-3 text-slate-700">
-                    <span className="text-slate-500 line-through mr-1.5">{log.oldValue}</span>
-                    <span className="text-slate-400 mr-1.5">→</span>
-                    <span className="font-semibold text-indigo-700">{log.newValue}</span>
+              {auditLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-sm text-slate-500">
+                    Chưa có bản ghi nhật ký kiểm toán nào.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                      {log.actor}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
+                      {log.timestamp}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                      {log.ip}
+                    </td>
+                    <td className="px-4 py-3 text-slate-700">
+                      <span className="text-slate-500 line-through mr-1.5">{log.oldValue}</span>
+                      <span className="text-slate-400 mr-1.5">→</span>
+                      <span className="font-semibold text-indigo-700">{log.newValue}</span>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -355,7 +577,14 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
             {deleteStep === 1 ? (
               <div className="space-y-4">
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed bg-rose-50/60 border border-rose-200 rounded-xl p-3.5">
-                  Hành động này sẽ xóa vĩnh viễn toàn bộ nhật ký sử dụng ứng dụng và tên miền trên máy chủ OGK-Server, đồng thời gửi lệnh xóa bộ đệm cục bộ SQLite trên máy <strong>{activeDevice.name}</strong>.
+                  Hành động này sẽ xóa vĩnh viễn toàn bộ nhật ký sử dụng ứng dụng và tên miền trên máy chủ OGK-Server
+                  {activeDevice ? (
+                    <>
+                      , đồng thời gửi lệnh xóa bộ đệm cục bộ SQLite trên máy <strong>{activeDevice.name}</strong>.
+                    </>
+                  ) : (
+                    '.'
+                  )}
                 </p>
 
                 <label className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 cursor-pointer">

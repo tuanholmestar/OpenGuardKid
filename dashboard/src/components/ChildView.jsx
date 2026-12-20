@@ -111,7 +111,7 @@ export default function ChildView({ activeChild, activeDevice, auditLogs, onBack
               </p>
             </div>
             <span className="text-xs font-medium text-indigo-700 bg-indigo-50 px-3 py-1 rounded-lg self-start">
-              Máy: {activeDevice.name}
+              Máy: {activeDevice?.name || 'Chưa ghép thiết bị'}
             </span>
           </div>
 

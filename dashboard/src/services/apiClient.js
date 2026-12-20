@@ -1,8 +1,10 @@
-import { INITIAL_MOCK_STATE } from '../mocks/mockData';
+import { buildDefaultMatrix, INITIAL_MOCK_STATE } from '../mocks/mockData.js';
 
-const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const USE_MOCK = (import.meta.env?.VITE_USE_MOCK ?? 'true') === 'true';
+const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const STATE_MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+let unauthorizedHandler = null;
 
 export class ApiError extends Error {
   constructor(message, status = 500) {
@@ -13,12 +15,14 @@ export class ApiError extends Error {
 }
 
 function readCookie(name) {
+  if (typeof document === 'undefined') return '';
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
   return match ? decodeURIComponent(match[1]) : '';
 }
 
 function getCsrfToken() {
+  if (typeof document === 'undefined') return '';
   return (
     readCookie('ogk_csrf') ||
     readCookie('csrf_token') ||
@@ -28,9 +32,11 @@ function getCsrfToken() {
 }
 
 /**
- * Lớp gọi API tập trung:
+ * HTTP client tập trung khớp docs/API_CONTRACT.md v0.6:
  * - Gửi kèm Cookie HttpOnly (credentials: 'include')
- * - Tự động gắn header X-CSRF-Token cho mọi request thay đổi dữ liệu
+ * - Tự động đính kèm X-CSRF-Token (double-submit cookie ogk_csrf) cho mọi request ghi
+ * - Không dùng tiền tố /api giả; gọi đúng router prefix (/auth, /children, /devices, ...)
+ * - Kích hoạt unauthorizedHandler khi nhận HTTP 401
  */
 async function request(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
@@ -50,12 +56,20 @@ async function request(path, options = {}) {
     }
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    method,
-    headers,
-    credentials: 'include',
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      method,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(
+      'Không thể kết nối tới máy chủ OGK-Server. Vui lòng kiểm tra mạng hoặc trạng thái backend.',
+      0
+    );
+  }
 
   if (!response.ok) {
     let detail = `Lỗi máy chủ (${response.status})`;
@@ -64,6 +78,14 @@ async function request(path, options = {}) {
       detail = errBody.detail || errBody.message || detail;
     } catch {
       // keep default detail
+    }
+    if (
+      response.status === 401 &&
+      unauthorizedHandler &&
+      !path.startsWith('/auth/me') &&
+      !path.startsWith('/auth/login')
+    ) {
+      unauthorizedHandler(detail);
     }
     throw new ApiError(detail, response.status);
   }
@@ -74,6 +96,243 @@ async function request(path, options = {}) {
     return response.json();
   }
   return response;
+}
+
+// ---------------------------------------------------------------------------
+// Real Backend Response Normalizers (snake_case Contract -> UI View Model)
+// ---------------------------------------------------------------------------
+function normalizeUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.full_name || user.fullName || user.email,
+    role: user.role || 'parent',
+  };
+}
+
+function normalizeDevice(d) {
+  const lastSeenMs = d.last_seen_at ? Date.parse(d.last_seen_at) : 0;
+  const isOnline =
+    typeof d.online === 'boolean'
+      ? d.online
+      : lastSeenMs > 0 && Date.now() - lastSeenMs < 5 * 60 * 1000;
+  return {
+    id: d.id,
+    childId: d.child_id,
+    name: d.name,
+    os: d.os || d.os_version || 'Windows x64',
+    online: isOnline,
+    isLocked: Boolean(d.is_locked),
+    pausedUntil: d.paused_until || null,
+    lockMessage: d.lock_message || '',
+    agentVersion: d.agent_version || 'unknown',
+    lastSync: d.last_sync || d.last_seen_at || 'Chưa đồng bộ',
+    lastSyncEpoch: d.last_sync_epoch || (lastSeenMs ? Math.floor(lastSeenMs / 1000) : 0),
+    policyVersion: d.policy_version ?? d.applied_policy_version ?? 0,
+    ipAddress: d.ip_address || '—',
+  };
+}
+
+function normalizeAuditLog(log) {
+  const fmt = (v) => {
+    if (v == null) return '—';
+    if (typeof v === 'string') return v;
+    return JSON.stringify(v);
+  };
+  return {
+    id: String(log.id),
+    actor: log.actor || 'Hệ thống',
+    timestamp: log.created_at || log.timestamp || '—',
+    ip: log.ip_address || log.ip || '—',
+    oldValue: fmt(log.old_value ?? log.oldValue),
+    newValue: fmt(log.new_value ?? log.newValue),
+  };
+}
+
+function toPolicyApiPayload(child, overrides = {}) {
+  const matrix = overrides.schedule_matrix ?? child.schedule.matrix;
+  const groupLimits = overrides.group_limits ?? {
+    study_unlimited: Boolean(child.schedule.groupLimits.studyUnlimited),
+    study_min: Number(child.schedule.groupLimits.studyMin),
+    games_min: Number(child.schedule.groupLimits.gamesMin),
+    entertainment_min: Number(child.schedule.groupLimits.entertainmentMin),
+  };
+  const appRules =
+    overrides.app_rules ??
+    child.apps.map((a) => ({
+      id: a.id,
+      name: a.name,
+      process_name: a.processName,
+      sha256: a.sha256,
+      group: a.group,
+      blocked: Boolean(a.blocked),
+    }));
+  const blockedWebCategories =
+    overrides.blocked_web_categories ??
+    child.webCategories.filter((c) => c.blocked).map((c) => c.id);
+
+  return {
+    name: overrides.name || `Policy ${child.name}`,
+    weekday_limit_min: Number(overrides.weekday_limit_min ?? child.schedule.weekdayLimitMin),
+    weekend_limit_min: Number(overrides.weekend_limit_min ?? child.schedule.weekendLimitMin),
+    group_limits: groupLimits,
+    schedule_matrix: matrix,
+    app_rules: appRules,
+    blocked_web_categories: blockedWebCategories,
+    safe_search_enabled: Boolean(overrides.safe_search_enabled ?? child.safeSearchEnabled),
+  };
+}
+
+async function saveAndActivatePolicyReal(childId, partialPayload) {
+  const activeRes = await request(`/children/${encodeURIComponent(childId)}/policies/active`).catch(
+    () => null
+  );
+  let nextPolicy;
+  if (activeRes?.policy?.id) {
+    nextPolicy = await request(
+      `/children/${encodeURIComponent(childId)}/policies/${encodeURIComponent(activeRes.policy.id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(partialPayload),
+      }
+    );
+  } else {
+    nextPolicy = await request(`/children/${encodeURIComponent(childId)}/policies`, {
+      method: 'POST',
+      body: JSON.stringify(partialPayload),
+    });
+  }
+  const activated = await request(
+    `/children/${encodeURIComponent(childId)}/policies/${encodeURIComponent(nextPolicy.id)}/activate`,
+    { method: 'POST' }
+  );
+  return {
+    policy: nextPolicy,
+    policyVersion: activated?.policy_version ?? nextPolicy.version,
+  };
+}
+
+async function hydrateDashboardStateReal(sessionUser) {
+  const [childrenRes, devicesRes, auditRes] = await Promise.all([
+    request('/children'),
+    request('/devices'),
+    request('/audit-logs?page=1&page_size=50').catch(() => ({ logs: [] })),
+  ]);
+
+  const rawChildren = Array.isArray(childrenRes?.children) ? childrenRes.children : [];
+  const rawDevices = Array.isArray(devicesRes?.devices) ? devicesRes.devices : [];
+  const normalizedDevices = rawDevices.map(normalizeDevice);
+
+  const hydratedChildren = await Promise.all(
+    rawChildren.map(async (c) => {
+      const [activePolRes, reqsRes, dailyRes, topAppsRes, topDomainsRes, blockedRes] =
+        await Promise.all([
+          request(`/children/${encodeURIComponent(c.id)}/policies/active`).catch(() => null),
+          request(`/access-requests?child_id=${encodeURIComponent(c.id)}&page=1&page_size=50`).catch(
+            () => ({ requests: [] })
+          ),
+          request(`/reports/usage/daily?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
+          request(`/reports/top-apps?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
+          request(`/reports/top-domains?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
+          request(`/reports/blocked-count?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
+        ]);
+
+      const pol = activePolRes?.policy;
+      const blockedCatIds = new Set(pol?.blocked_web_categories || []);
+      const baseCategories = structuredClone(INITIAL_MOCK_STATE.children[0].webCategories).map(
+        (cat) => ({ ...cat, blocked: blockedCatIds.has(cat.id) })
+      );
+
+      const gl = pol?.group_limits || {};
+      const apps = Array.isArray(pol?.app_rules)
+        ? pol.app_rules.map((r) => ({
+            id: r.id,
+            name: r.name,
+            processName: r.process_name || r.processName,
+            sha256: r.sha256,
+            group: r.group,
+            blocked: Boolean(r.blocked),
+          }))
+        : [];
+
+      const childDevices = normalizedDevices.filter((d) => d.childId === c.id);
+      const dailyList = Array.isArray(dailyRes?.daily_usage) ? dailyRes.daily_usage : [];
+      const dailyLimit =
+        (pol?.weekday_limit_min ?? 90) + Number(c.bonus_today_min || 0);
+
+      return {
+        id: c.id,
+        name: c.name,
+        age: c.age ?? 9,
+        usedTodayMin: Number(dailyRes?.today_minutes ?? 0),
+        dailyLimitMin: dailyLimit,
+        bonusTodayMin: Number(c.bonus_today_min || 0),
+        groupUsage: { study: 0, games: 0, entertainment: 0 },
+        devices: childDevices,
+        requests: (reqsRes?.requests || []).map((r) => ({
+          id: r.id,
+          type: r.request_type,
+          requestedValue: r.requested_value,
+          reason: r.reason,
+          createdAt: r.created_at || '—',
+          status: r.status,
+          parentReply: r.parent_reply || '',
+          resolvedAt: r.resolved_at || '',
+        })),
+        schedule: {
+          weekdayLimitMin: pol?.weekday_limit_min ?? 90,
+          weekendLimitMin: pol?.weekend_limit_min ?? 150,
+          groupLimits: {
+            studyUnlimited: gl.study_unlimited ?? true,
+            studyMin: gl.study_min ?? 120,
+            gamesMin: gl.games_min ?? 45,
+            entertainmentMin: gl.entertainment_min ?? 45,
+          },
+          matrix:
+            Array.isArray(pol?.schedule_matrix) && pol.schedule_matrix.length === 7
+              ? pol.schedule_matrix
+              : buildDefaultMatrix(),
+        },
+        policyMeta: {
+          policyId: pol?.id || 'Chưa kích hoạt',
+          updatedAt: pol?.created_at || '—',
+          hmacDigest: activePolRes?.hmac_signature || '',
+          algorithm: 'Ed25519 / HMAC-SHA256',
+        },
+        safeSearchEnabled: pol?.safe_search_enabled ?? true,
+        customDomains: [],
+        apps,
+        webCategories: baseCategories,
+        report: {
+          blockedCountWeek: Number(blockedRes?.blocked_count ?? blockedRes?.count ?? 0),
+          dailyUsage: dailyList.map((d) => ({
+            day: d.day || d.date || '',
+            minutes: Number(d.minutes ?? 0),
+            limit: Number(d.limit ?? pol?.weekday_limit_min ?? 90),
+          })),
+          topApps: (topAppsRes?.top_apps || topAppsRes?.apps || []).map((a) => ({
+            name: a.name || a.subject,
+            group: a.group || 'Khác',
+            minutes: Number(a.minutes ?? Math.round((a.duration_sec || 0) / 60)),
+          })),
+          topDomains: (topDomainsRes?.top_domains || topDomainsRes?.domains || []).map((d) => ({
+            domain: d.domain || d.subject,
+            category: d.category || 'Chưa phân loại',
+            minutes: Number(d.minutes ?? d.count ?? 0),
+          })),
+        },
+      };
+    })
+  );
+
+  return {
+    parentName: sessionUser?.fullName || 'Phụ huynh',
+    children: hydratedChildren,
+    nt6Allowlist: structuredClone(INITIAL_MOCK_STATE.nt6Allowlist),
+    auditLogs: (auditRes?.logs || []).map(normalizeAuditLog),
+    events: [],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -94,14 +353,149 @@ function shortTime() {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function delay(ms = 180) {
+function delay(ms = 140) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function findChildAndDevice(childId, deviceId) {
+function findChild(childId) {
   const child = mockStore.children.find((c) => c.id === childId) || mockStore.children[0];
-  const device = child.devices.find((d) => d.id === deviceId) || child.devices[0];
+  if (!child) {
+    throw new ApiError('Chưa có hồ sơ trẻ nào. Vui lòng tạo hồ sơ trẻ trước.', 404);
+  }
+  return child;
+}
+
+function findChildAndDevice(childId, deviceId) {
+  const child = findChild(childId);
+  const device = deviceId
+    ? child.devices.find((d) => d.id === deviceId) || child.devices[0] || null
+    : child.devices[0] || null;
   return { child, device };
+}
+
+function bumpPolicy(child, device) {
+  const targetDevices = device ? [device] : child.devices;
+  let nextVer = 1;
+  if (targetDevices.length > 0) {
+    nextVer = Math.max(...targetDevices.map((d) => d.policyVersion || 1)) + 1;
+    targetDevices.forEach((d) => {
+      d.policyVersion = nextVer;
+    });
+  } else {
+    const currentNum = Number((child.policyMeta?.policyId || '').split('-V')[1] || 1);
+    nextVer = currentNum + 1;
+  }
+  const shortChild = child.id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  child.policyMeta = {
+    policyId: `POL-${shortChild}-V${String(nextVer).padStart(2, '0')}`,
+    updatedAt: nowFormatted(),
+    hmacDigest: Math.random().toString(16).slice(2, 10) + Date.now().toString(16),
+    algorithm: 'Ed25519 / HMAC-SHA256 (dev mock)',
+  };
+  return nextVer;
+}
+
+function pushEvent(child, device, type, subject, durationSec = 0) {
+  if (!Array.isArray(mockStore.events)) mockStore.events = [];
+  mockStore.events.unshift({
+    id: `evt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+    ts: new Date().toISOString(),
+    device_id: device?.id || 'unpaired',
+    child_id: child.id,
+    type,
+    subject,
+    duration_sec: durationSec,
+    policy_id: child.policyMeta?.policyId || `POL-${child.id.toUpperCase()}-V01`,
+  });
+}
+
+function normalizeDomainInput(raw) {
+  let clean = String(raw || '').trim().toLowerCase();
+  if (!clean) {
+    throw new ApiError('Vui lòng nhập tên miền.', 422);
+  }
+  if (/^https?:\/\//i.test(clean) || clean.includes('/') || clean.includes('?') || clean.includes('#')) {
+    throw new ApiError(
+      'Theo nguyên tắc tối thiểu dữ liệu (NT2), chỉ nhập tên miền gốc (VD: example.com), không nhập URL hay đường dẫn chi tiết.',
+      422
+    );
+  }
+  clean = clean.replace(/^\*\./, '').replace(/\.+$/, '');
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(clean)) {
+    throw new ApiError('Tên miền không hợp lệ (VD: vio.edu.vn, roblox.com).', 422);
+  }
+  return clean;
+}
+
+function isNt6ProtectedDomain(domain) {
+  return (
+    domain.endsWith('.edu.vn') ||
+    domain === 'edu.vn' ||
+    domain === 'tongdai111.vn' ||
+    domain.endsWith('.tongdai111.vn')
+  );
+}
+
+function createDefaultChildProfile({ name, age }) {
+  const childId = `child-${Date.now().toString(36)}`;
+  const isYounger = age <= 11;
+  const weekdayLimitMin = isYounger ? 90 : 120;
+  const weekendLimitMin = isYounger ? 150 : 180;
+  return {
+    id: childId,
+    name: name.trim(),
+    age: Number(age),
+    usedTodayMin: 0,
+    dailyLimitMin: weekdayLimitMin,
+    bonusTodayMin: 0,
+    groupUsage: { study: 0, games: 0, entertainment: 0 },
+    devices: [],
+    requests: [],
+    schedule: {
+      weekdayLimitMin,
+      weekendLimitMin,
+      groupLimits: {
+        studyUnlimited: true,
+        studyMin: 120,
+        gamesMin: isYounger ? 45 : 60,
+        entertainmentMin: isYounger ? 45 : 60,
+      },
+      matrix: buildDefaultMatrix(),
+    },
+    policyMeta: {
+      policyId: `POL-${childId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}-V01`,
+      updatedAt: nowFormatted(),
+      hmacDigest: Date.now().toString(16).padEnd(32, 'a'),
+      algorithm: 'Ed25519 / HMAC-SHA256 (dev mock)',
+    },
+    safeSearchEnabled: true,
+    customDomains: [],
+    apps: [
+      {
+        id: `app-${Date.now().toString(36)}-1`,
+        name: 'Google Chrome',
+        processName: 'chrome.exe',
+        sha256: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
+        group: 'Học tập',
+        blocked: false,
+      },
+    ],
+    webCategories: structuredClone(INITIAL_MOCK_STATE.children[0].webCategories),
+    report: {
+      blockedCountWeek: 0,
+      dailyUsage: [
+        { day: 'T2', minutes: 0, limit: weekdayLimitMin },
+        { day: 'T3', minutes: 0, limit: weekdayLimitMin },
+        { day: 'T4', minutes: 0, limit: weekdayLimitMin },
+        { day: 'T5', minutes: 0, limit: weekdayLimitMin },
+        { day: 'T6', minutes: 0, limit: weekdayLimitMin },
+        { day: 'T7', minutes: 0, limit: weekendLimitMin },
+        { day: 'CN', minutes: 0, limit: weekendLimitMin },
+      ],
+      topApps: [],
+      topDomains: [],
+    },
+  };
 }
 
 function pushAudit(actor, oldValue, newValue, ip = '192.168.1.10') {
@@ -174,7 +568,7 @@ function triggerDownload(blob, filename) {
 }
 
 // ---------------------------------------------------------------------------
-// Auth & Session Helpers (Mock Mode + Real FastAPI)
+// Auth & Session Helpers (Mock Mode)
 // ---------------------------------------------------------------------------
 export const DEMO_CREDENTIALS = {
   email: 'parent@openguardkid.local',
@@ -198,6 +592,7 @@ let failedLoginCount = 0;
 let lockedUntilEpoch = 0;
 
 function readMockSession() {
+  if (typeof window === 'undefined') return null;
   try {
     const raw = window.sessionStorage.getItem(MOCK_SESSION_KEY);
     return raw ? JSON.parse(raw) : null;
@@ -207,6 +602,7 @@ function readMockSession() {
 }
 
 function writeMockSession(user) {
+  if (typeof window === 'undefined') return;
   try {
     if (user) {
       window.sessionStorage.setItem(MOCK_SESSION_KEY, JSON.stringify(user));
@@ -219,22 +615,34 @@ function writeMockSession(user) {
 }
 
 // ---------------------------------------------------------------------------
-// Public API Methods
+// Public API Methods (Mock Mode + Real Backend per docs/API_CONTRACT.md v0.6)
 // ---------------------------------------------------------------------------
-
 export const apiClient = {
   isMockMode: USE_MOCK,
+
+  setUnauthorizedHandler(handler) {
+    unauthorizedHandler = handler;
+  },
+
+  resetMockStore() {
+    mockStore = structuredClone(INITIAL_MOCK_STATE);
+    pendingPairingCodes.clear();
+    failedLoginCount = 0;
+    lockedUntilEpoch = 0;
+    writeMockSession(null);
+  },
 
   async getSession() {
     if (!USE_MOCK) {
       try {
-        return await request('/api/auth/me');
+        const res = await request('/auth/me');
+        return normalizeUser(res?.user);
       } catch (err) {
         if (err.status === 401 || err.status === 403) return null;
         throw err;
       }
     }
-    await delay(80);
+    await delay(60);
     const user = readMockSession();
     if (user?.fullName) {
       mockStore.parentName = user.fullName;
@@ -244,12 +652,19 @@ export const apiClient = {
 
   async login({ email, password, totpCode = '' }) {
     if (!USE_MOCK) {
-      return request('/api/auth/login', {
+      const payload = { email: email.trim(), password };
+      if (totpCode && totpCode.trim()) {
+        payload.totp_code = totpCode.trim();
+      }
+      const res = await request('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password, totpCode }),
+        body: JSON.stringify(payload),
       });
+      const user = normalizeUser(res?.user);
+      const state = await hydrateDashboardStateReal(user);
+      return { user, state };
     }
-    await delay(240);
+    await delay(180);
 
     if (lockedUntilEpoch > Date.now()) {
       const minsLeft = Math.ceil((lockedUntilEpoch - Date.now()) / 60000);
@@ -309,12 +724,21 @@ export const apiClient = {
     }
 
     if (!USE_MOCK) {
-      return request('/api/auth/register', {
+      const res = await request('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ fullName, email, password, consentAccepted }),
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          email: email.trim(),
+          password,
+          confirm_password: confirmPassword,
+          consent_accepted: Boolean(consentAccepted),
+        }),
       });
+      const user = normalizeUser(res?.user);
+      const state = await hydrateDashboardStateReal(user);
+      return { user, state };
     }
-    await delay(260);
+    await delay(180);
     const normEmail = email.trim().toLowerCase();
     if (mockUsers.has(normEmail)) {
       throw new ApiError('Email này đã được đăng ký trước đó.', 409);
@@ -347,9 +771,9 @@ export const apiClient = {
 
   async logout() {
     if (!USE_MOCK) {
-      return request('/api/auth/logout', { method: 'POST' });
+      return request('/auth/logout', { method: 'POST' });
     }
-    await delay(100);
+    await delay(80);
     const current = readMockSession();
     if (current) {
       pushAudit(`Phụ huynh (${current.fullName})`, 'Phiên đang hoạt động', 'Đăng xuất & hủy phiên');
@@ -358,35 +782,172 @@ export const apiClient = {
     return { ok: true };
   },
 
-  async getDashboardState() {
+  async getDashboardState(sessionUser = null) {
     if (!USE_MOCK) {
-      return request('/api/dashboard/state');
+      return hydrateDashboardStateReal(sessionUser);
     }
-    await delay(120);
+    await delay(80);
     return cloneState();
   },
 
   async getDeviceStatus(childId, deviceId) {
     if (!USE_MOCK) {
-      return request(`/api/devices/${encodeURIComponent(deviceId)}/status?child_id=${encodeURIComponent(childId)}`);
+      const d = await request(
+        `/devices/${encodeURIComponent(deviceId)}/status?child_id=${encodeURIComponent(childId)}`
+      );
+      return normalizeDevice(d);
     }
-    await delay(80);
+    await delay(60);
     const { device } = findChildAndDevice(childId, deviceId);
+    if (!device) return null;
     if (device.online) {
       device.lastSync = 'Vừa xong';
-      device.lastSyncEpoch = Date.now();
+      device.lastSyncEpoch = Math.floor(Date.now() / 1000);
     }
     return structuredClone(device);
   },
 
+  async createChild({ name, age }) {
+    const cleanName = String(name || '').trim();
+    const numericAge = Number(age);
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      throw new ApiError('Tên hồ sơ trẻ phải có từ 2 đến 100 ký tự.', 422);
+    }
+    if (!Number.isInteger(numericAge) || numericAge < 1 || numericAge > 18) {
+      throw new ApiError('Độ tuổi của trẻ phải là số nguyên từ 1 đến 18 tuổi.', 422);
+    }
+    if (!USE_MOCK) {
+      const created = await request('/children', {
+        method: 'POST',
+        body: JSON.stringify({ name: cleanName, age: numericAge }),
+      });
+      const state = await hydrateDashboardStateReal();
+      return { child: created, state };
+    }
+    await delay(140);
+    const child = createDefaultChildProfile({ name: cleanName, age: numericAge });
+    mockStore.children.push(child);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      'Chưa có hồ sơ',
+      `Tạo hồ sơ trẻ ${child.name} (${child.age} tuổi)`
+    );
+    return { child: structuredClone(child), state: cloneState() };
+  },
+
+  async updateChild(childId, { name, age }) {
+    const cleanName = String(name || '').trim();
+    const numericAge = Number(age);
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      throw new ApiError('Tên hồ sơ trẻ phải có từ 2 đến 100 ký tự.', 422);
+    }
+    if (!Number.isInteger(numericAge) || numericAge < 1 || numericAge > 18) {
+      throw new ApiError('Độ tuổi của trẻ phải là số nguyên từ 1 đến 18 tuổi.', 422);
+    }
+    if (!USE_MOCK) {
+      const updated = await request(`/children/${encodeURIComponent(childId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: cleanName, age: numericAge }),
+      });
+      const state = await hydrateDashboardStateReal();
+      return { child: updated, state };
+    }
+    await delay(140);
+    const child = findChild(childId);
+    const oldDesc = `${child.name} (${child.age} tuổi)`;
+    child.name = cleanName;
+    child.age = numericAge;
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Hồ sơ: ${oldDesc}`,
+      `Hồ sơ: ${child.name} (${child.age} tuổi)`
+    );
+    return { child: structuredClone(child), state: cloneState() };
+  },
+
+  async deleteChild(childId) {
+    if (!USE_MOCK) {
+      await request(`/children/${encodeURIComponent(childId)}`, { method: 'DELETE' });
+      const state = await hydrateDashboardStateReal();
+      return { state };
+    }
+    await delay(160);
+    const idx = mockStore.children.findIndex((c) => c.id === childId);
+    if (idx === -1) throw new ApiError('Không tìm thấy hồ sơ trẻ.', 404);
+    const removed = mockStore.children[idx];
+    mockStore.children.splice(idx, 1);
+    if (Array.isArray(mockStore.events)) {
+      mockStore.events = mockStore.events.filter((e) => e.child_id !== childId);
+    }
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Hồ sơ ${removed.name} (${removed.devices.length} thiết bị)`,
+      'Đã xóa hồ sơ trẻ & thu hồi token các thiết bị liên quan'
+    );
+    return { state: cloneState() };
+  },
+
+  async renameDevice(childId, deviceId, newName) {
+    const cleanName = String(newName || '').trim();
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      throw new ApiError('Tên thiết bị phải có từ 2 đến 100 ký tự.', 422);
+    }
+    if (!USE_MOCK) {
+      const updated = await request(`/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: cleanName }),
+      });
+      const state = await hydrateDashboardStateReal();
+      return { device: normalizeDevice(updated), state };
+    }
+    await delay(120);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    if (!device) throw new ApiError('Không tìm thấy thiết bị.', 404);
+    const oldName = device.name;
+    device.name = cleanName;
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Thiết bị ${oldName} (${child.name})`,
+      `Đổi tên thành ${cleanName}`
+    );
+    return { device: structuredClone(device), state: cloneState() };
+  },
+
+  async revokeDevice(childId, deviceId) {
+    if (!USE_MOCK) {
+      await request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
+      const state = await hydrateDashboardStateReal();
+      return { state };
+    }
+    await delay(160);
+    const child = findChild(childId);
+    const idx = child.devices.findIndex((d) => d.id === deviceId);
+    if (idx === -1) throw new ApiError('Không tìm thấy thiết bị cần gỡ.', 404);
+    const removed = child.devices[idx];
+    child.devices.splice(idx, 1);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Thiết bị ${removed.name} (${child.name})`,
+      'Gỡ thiết bị & đưa Access/Refresh token vào danh sách thu hồi (F5)'
+    );
+    return { state: cloneState() };
+  },
+
   async generatePairingCode(childId, deviceName) {
     if (!USE_MOCK) {
-      return request('/api/pairing/generate', {
+      const res = await request('/pairing/generate', {
         method: 'POST',
-        body: JSON.stringify({ childId, deviceName }),
+        body: JSON.stringify({ child_id: childId, device_name: deviceName.trim() }),
       });
+      return {
+        code: res.code,
+        expiresInSeconds: res.expires_in_seconds ?? 600,
+        childName: res.child_name,
+        deviceName: res.device_name,
+        state: await hydrateDashboardStateReal(),
+      };
     }
-    await delay(180);
+    await delay(140);
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
     for (let i = 0; i < 8; i += 1) {
@@ -418,18 +979,25 @@ export const apiClient = {
       throw new ApiError('Mã ghép phải gồm đúng 8 ký tự chữ hoặc số.', 422);
     }
     if (!USE_MOCK) {
-      return request('/api/pairing/verify', {
+      const res = await request('/pairing/verify', {
         method: 'POST',
-        body: JSON.stringify({ childId, code: normalized }),
+        body: JSON.stringify({ child_id: childId, code: normalized }),
       });
+      return {
+        device: res.device ? normalizeDevice(res.device) : null,
+        state: await hydrateDashboardStateReal(),
+      };
     }
-    await delay(220);
+    await delay(160);
     const { child } = findChildAndDevice(childId);
     const pending = pendingPairingCodes.get(normalized);
     if (pending && pending.expiresAt < Date.now()) {
       pendingPairingCodes.delete(normalized);
       throw new ApiError('Mã ghép đã hết hạn 10 phút. Vui lòng tạo mã mới.', 410);
     }
+    const currentVer =
+      child.devices[0]?.policyVersion ||
+      Number((child.policyMeta?.policyId || '').split('-V')[1] || 1);
     const newDevice = {
       id: `dev-${Date.now().toString(36)}`,
       name: pending ? pending.deviceName : `PC-MOI-${normalized.slice(0, 4)}`,
@@ -440,8 +1008,8 @@ export const apiClient = {
       lockMessage: '',
       agentVersion: 'v1.4.2-win64',
       lastSync: 'Vừa ghép nối',
-      lastSyncEpoch: Date.now(),
-      policyVersion: 1,
+      lastSyncEpoch: Math.floor(Date.now() / 1000),
+      policyVersion: currentVer,
       ipAddress: '192.168.1.55',
     };
     pendingPairingCodes.delete(normalized);
@@ -456,13 +1024,27 @@ export const apiClient = {
 
   async sendEmergencyCommand(childId, deviceId, command, message = '') {
     if (!USE_MOCK) {
-      return request(`/api/devices/${encodeURIComponent(deviceId)}/commands`, {
+      const body = { child_id: childId, command };
+      if (command === 'lock') {
+        body.message = message.trim() || 'Phụ huynh đã tạm khóa máy. Hãy nghỉ ngơi nhé con!';
+      } else if (message.trim()) {
+        body.message = message.trim();
+      }
+      const res = await request(`/devices/${encodeURIComponent(deviceId)}/commands`, {
         method: 'POST',
-        body: JSON.stringify({ childId, command, message }),
+        body: JSON.stringify(body),
       });
+      return {
+        feedbackTitle: res.feedback_title || 'Đã gửi lệnh',
+        feedbackDetail: res.feedback_detail || '',
+        state: await hydrateDashboardStateReal(),
+      };
     }
-    await delay(260);
+    await delay(180);
     const { child, device } = findChildAndDevice(childId, deviceId);
+    if (!device) {
+      throw new ApiError(`Chưa có thiết bị nào được ghép cho ${child.name}.`, 400);
+    }
     let feedbackTitle = '';
     let feedbackDetail = '';
 
@@ -476,6 +1058,7 @@ export const apiClient = {
       feedbackTitle = `Đã khóa máy ${device.name} ngay lập tức`;
       feedbackDetail = `Thông điệp hiển thị cho ${child.name}: "${cleanMsg}" (tuân thủ NT6).`;
       pushAudit(`Phụ huynh (${mockStore.parentName})`, `${device.name}: ${prev}`, `${device.name}: Khóa máy ngay`);
+      pushEvent(child, device, 'locked', device.name, 0);
     } else if (command === 'unlock') {
       device.isLocked = false;
       device.pausedUntil = null;
@@ -484,6 +1067,7 @@ export const apiClient = {
       feedbackTitle = `Đã mở khóa ${device.name}`;
       feedbackDetail = 'Thiết bị tiếp tục hoạt động bình thường theo lịch hiện tại.';
       pushAudit(`Phụ huynh (${mockStore.parentName})`, `${device.name}: Khóa/Tạm nghỉ`, `${device.name}: Mở khóa`);
+      pushEvent(child, device, 'override_granted', device.name, 0);
     } else if (command === 'bonus_15m') {
       const oldLimit = child.dailyLimitMin;
       child.dailyLimitMin += 15;
@@ -497,6 +1081,7 @@ export const apiClient = {
         `Hạn mức ${child.name}: ${oldLimit} phút`,
         `Hạn mức ${child.name}: ${child.dailyLimitMin} phút (+15p thưởng)`
       );
+      pushEvent(child, device, 'override_granted', 'bonus_15m', 900);
     } else if (command === 'pause_2h') {
       const until = new Date(Date.now() + 2 * 3600 * 1000);
       const untilStr = `${String(until.getHours()).padStart(2, '0')}:${String(until.getMinutes()).padStart(2, '0')}`;
@@ -510,35 +1095,58 @@ export const apiClient = {
         `${device.name}: Đang kiểm soát`,
         `${device.name}: Tạm nghỉ 2 giờ (đến ${untilStr})`
       );
+      pushEvent(child, device, 'override_granted', 'pause_2h', 7200);
     }
 
     return { feedbackTitle, feedbackDetail, state: cloneState() };
   },
 
   async respondToRequest(childId, requestId, action, parentReply = '') {
+    const statusValue = action === 'approve' ? 'approved' : 'rejected';
     if (!USE_MOCK) {
-      return request(`/api/requests/${encodeURIComponent(requestId)}/${action}`, {
-        method: 'POST',
-        body: JSON.stringify({ childId, parentReply }),
-      });
+      await request(
+        `/access-requests/${encodeURIComponent(requestId)}?status=${encodeURIComponent(statusValue)}`,
+        { method: 'PATCH' }
+      );
+      return { state: await hydrateDashboardStateReal() };
     }
-    await delay(200);
-    const { child } = findChildAndDevice(childId);
+    await delay(140);
+    const { child, device } = findChildAndDevice(childId);
     const reqItem = child.requests.find((r) => r.id === requestId);
     if (!reqItem) {
       throw new ApiError('Không tìm thấy yêu cầu của trẻ.', 404);
     }
-    const approved = action === 'approve';
+    const approved = statusValue === 'approved';
     const reply =
       parentReply.trim() ||
       (approved ? 'Bố/Mẹ đồng ý nhé!' : 'Hết giờ rồi, để ngày mai con dùng tiếp nhé.');
-    reqItem.status = approved ? 'approved' : 'rejected';
+    reqItem.status = statusValue;
     reqItem.parentReply = reply;
     reqItem.resolvedAt = shortTime();
 
     if (approved && reqItem.type === 'extra_time') {
       child.dailyLimitMin += 15;
       child.bonusTodayMin += 15;
+      pushEvent(child, device, 'override_granted', 'extra_time_15m', 900);
+    } else if (approved && reqItem.type === 'false_positive') {
+      if (!Array.isArray(child.customDomains)) child.customDomains = [];
+      const domainCandidate = reqItem.requestedValue.trim().toLowerCase();
+      if (/^(?:[a-z0-9-]+\.)+[a-z]{2,24}$/.test(domainCandidate)) {
+        const existing = child.customDomains.find((d) => d.domain === domainCandidate);
+        if (existing) {
+          existing.mode = 'allow';
+        } else {
+          child.customDomains.unshift({
+            id: `dom-${Date.now().toString(36)}`,
+            domain: domainCandidate,
+            mode: 'allow',
+            note: 'Mở theo yêu cầu báo chặn nhầm (NT3)',
+            addedAt: 'Hôm nay',
+          });
+        }
+        bumpPolicy(child, device);
+      }
+      pushEvent(child, device, 'override_granted', domainCandidate, 0);
     }
 
     pushAudit(
@@ -551,39 +1159,66 @@ export const apiClient = {
 
   async submitChildRequest(childId, reqType, requestedValue, reason) {
     if (!USE_MOCK) {
-      return request('/api/child/requests', {
-        method: 'POST',
-        body: JSON.stringify({ childId, reqType, requestedValue, reason }),
-      });
+      throw new ApiError(
+        'Trong API Contract v0.6, POST /access-requests chỉ dành cho Agent (Bearer Device Token). Chế độ mô phỏng Child View trên web hoạt động trong Mock Mode.',
+        501
+      );
     }
-    await delay(180);
-    const { child } = findChildAndDevice(childId);
+    await delay(140);
+    const { child, device } = findChildAndDevice(childId);
+    const cleanValue = requestedValue.trim();
     child.requests.unshift({
       id: `req-${Date.now().toString(36)}`,
       type: reqType === 'extra_time' ? 'extra_time' : 'false_positive',
-      requestedValue: requestedValue.trim(),
+      requestedValue: cleanValue,
       reason: reason.trim(),
       createdAt: `${shortTime()} · Hôm nay`,
       status: 'pending',
       parentReply: '',
       resolvedAt: '',
     });
+    pushEvent(
+      child,
+      device,
+      'unlock_request',
+      reqType === 'extra_time' ? 'extra_time' : cleanValue,
+      0
+    );
     pushAudit(
       `Trẻ (${child.name})`,
       'Chưa có yêu cầu',
-      `Gửi yêu cầu NT3: ${requestedValue.trim()} — "${reason.trim()}"`
+      `Gửi yêu cầu NT3: ${cleanValue} — "${reason.trim()}"`
     );
     return { state: cloneState() };
   },
 
-  async saveScheduleQuotas(childId, deviceId, quotas) {
+  async saveScheduleQuotas(childId, deviceId, quotas, currentChildSnapshot = null) {
     if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/schedule/quotas`, {
-        method: 'PUT',
-        body: JSON.stringify({ deviceId, ...quotas }),
-      });
+      const payload = currentChildSnapshot
+        ? toPolicyApiPayload(currentChildSnapshot, {
+            weekday_limit_min: quotas.weekdayLimitMin,
+            weekend_limit_min: quotas.weekendLimitMin,
+            group_limits: {
+              study_unlimited: Boolean(quotas.groupLimits.studyUnlimited),
+              study_min: Number(quotas.groupLimits.studyMin),
+              games_min: Number(quotas.groupLimits.gamesMin),
+              entertainment_min: Number(quotas.groupLimits.entertainmentMin),
+            },
+          })
+        : {
+            weekday_limit_min: Number(quotas.weekdayLimitMin),
+            weekend_limit_min: Number(quotas.weekendLimitMin),
+            group_limits: {
+              study_unlimited: Boolean(quotas.groupLimits.studyUnlimited),
+              study_min: Number(quotas.groupLimits.studyMin),
+              games_min: Number(quotas.groupLimits.gamesMin),
+              entertainment_min: Number(quotas.groupLimits.entertainmentMin),
+            },
+          };
+      const saved = await saveAndActivatePolicyReal(childId, payload);
+      return { policyVersion: saved.policyVersion, state: await hydrateDashboardStateReal() };
     }
-    await delay(220);
+    await delay(160);
     const { child, device } = findChildAndDevice(childId, deviceId);
     const oldText = `Thường ${child.schedule.weekdayLimitMin}p / Cuối tuần ${child.schedule.weekendLimitMin}p`;
     child.schedule.weekdayLimitMin = quotas.weekdayLimitMin;
@@ -594,48 +1229,45 @@ export const apiClient = {
     const isWeekend = day === 0 || day === 6;
     child.dailyLimitMin =
       (isWeekend ? quotas.weekendLimitMin : quotas.weekdayLimitMin) + child.bonusTodayMin;
-    device.policyVersion += 1;
+    const nextVer = bumpPolicy(child, device);
 
     const newText = `Thường ${quotas.weekdayLimitMin}p / Cuối tuần ${quotas.weekendLimitMin}p (Game ${quotas.groupLimits.gamesMin}p)`;
     pushAudit(`Phụ huynh (${mockStore.parentName})`, oldText, newText);
-    return { policyVersion: device.policyVersion, state: cloneState() };
+    return { policyVersion: nextVer, state: cloneState() };
   },
 
-  async saveScheduleMatrix(childId, deviceId, matrix) {
-    if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/schedule/matrix`, {
-        method: 'PUT',
-        body: JSON.stringify({ deviceId, matrix }),
-      });
-    }
-    await delay(240);
-    const { child, device } = findChildAndDevice(childId, deviceId);
+  async saveScheduleMatrix(childId, deviceId, matrix, currentChildSnapshot = null) {
     const countSlots = (m) => m.reduce((acc, row) => acc + row.reduce((s, v) => s + (v ? 1 : 0), 0), 0);
-    const oldSlots = countSlots(child.schedule.matrix);
     const newSlots = countSlots(matrix);
+    if (!USE_MOCK) {
+      const payload = currentChildSnapshot
+        ? toPolicyApiPayload(currentChildSnapshot, { schedule_matrix: matrix })
+        : { schedule_matrix: matrix };
+      const saved = await saveAndActivatePolicyReal(childId, payload);
+      return {
+        policyVersion: saved.policyVersion,
+        totalSlots: newSlots,
+        state: await hydrateDashboardStateReal(),
+      };
+    }
+    await delay(160);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    const oldSlots = countSlots(child.schedule.matrix);
     child.schedule.matrix = structuredClone(matrix);
-    device.policyVersion += 1;
+    const nextVer = bumpPolicy(child, device);
 
     pushAudit(
       `Phụ huynh (${mockStore.parentName})`,
       `Ma trận 7×48: ${oldSlots} khung mở`,
-      `Ma trận 7×48: ${newSlots} khung mở (v${device.policyVersion})`
+      `Ma trận 7×48: ${newSlots} khung mở (v${nextVer})`
     );
-    return { policyVersion: device.policyVersion, totalSlots: newSlots, state: cloneState() };
+    return { policyVersion: nextVer, totalSlots: newSlots, state: cloneState() };
   },
 
-  async addApp(childId, deviceId, appPayload) {
+  async addApp(childId, deviceId, appPayload, currentChildSnapshot = null) {
     if (!/^[a-fA-F0-9]{64}$/.test(appPayload.sha256.trim())) {
       throw new ApiError('Mã băm SHA-256 phải gồm đúng 64 ký tự hex.', 422);
     }
-    if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/apps`, {
-        method: 'POST',
-        body: JSON.stringify({ deviceId, ...appPayload }),
-      });
-    }
-    await delay(200);
-    const { child, device } = findChildAndDevice(childId, deviceId);
     const newApp = {
       id: `app-${Date.now().toString(36)}`,
       name: appPayload.name.trim(),
@@ -644,8 +1276,38 @@ export const apiClient = {
       group: appPayload.group,
       blocked: Boolean(appPayload.blocked),
     };
+    if (!USE_MOCK) {
+      const baseApps = currentChildSnapshot ? [newApp, ...currentChildSnapshot.apps] : [newApp];
+      const payload = currentChildSnapshot
+        ? toPolicyApiPayload(currentChildSnapshot, {
+            app_rules: baseApps.map((a) => ({
+              id: a.id,
+              name: a.name,
+              process_name: a.processName,
+              sha256: a.sha256,
+              group: a.group,
+              blocked: Boolean(a.blocked),
+            })),
+          })
+        : {
+            app_rules: [
+              {
+                id: newApp.id,
+                name: newApp.name,
+                process_name: newApp.processName,
+                sha256: newApp.sha256,
+                group: newApp.group,
+                blocked: newApp.blocked,
+              },
+            ],
+          };
+      await saveAndActivatePolicyReal(childId, payload);
+      return { app: newApp, state: await hydrateDashboardStateReal() };
+    }
+    await delay(140);
+    const { child, device } = findChildAndDevice(childId, deviceId);
     child.apps.unshift(newApp);
-    device.policyVersion += 1;
+    bumpPolicy(child, device);
     pushAudit(
       `Phụ huynh (${mockStore.parentName})`,
       'Chưa có trong danh sách',
@@ -654,72 +1316,259 @@ export const apiClient = {
     return { app: newApp, state: cloneState() };
   },
 
-  async toggleApp(childId, deviceId, appId) {
+  async toggleApp(childId, deviceId, appId, currentChildSnapshot = null) {
     if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/apps/${encodeURIComponent(appId)}/toggle`, {
-        method: 'POST',
-        body: JSON.stringify({ deviceId }),
+      const updatedApps = (currentChildSnapshot?.apps || []).map((a) =>
+        a.id === appId ? { ...a, blocked: !a.blocked } : a
+      );
+      const payload = toPolicyApiPayload(currentChildSnapshot, {
+        app_rules: updatedApps.map((a) => ({
+          id: a.id,
+          name: a.name,
+          process_name: a.processName,
+          sha256: a.sha256,
+          group: a.group,
+          blocked: Boolean(a.blocked),
+        })),
       });
+      await saveAndActivatePolicyReal(childId, payload);
+      return { state: await hydrateDashboardStateReal() };
     }
-    await delay(140);
+    await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
     const target = child.apps.find((a) => a.id === appId);
     if (!target) throw new ApiError('Không tìm thấy ứng dụng.', 404);
     const oldState = target.blocked ? 'Đang chặn' : 'Cho phép';
     target.blocked = !target.blocked;
     const newState = target.blocked ? 'Đang chặn' : 'Cho phép';
-    device.policyVersion += 1;
+    bumpPolicy(child, device);
     pushAudit(`Phụ huynh (${mockStore.parentName})`, `${target.name}: ${oldState}`, `${target.name}: ${newState}`);
     return { state: cloneState() };
   },
 
-  async toggleWebCategory(childId, deviceId, categoryId) {
+  async deleteApp(childId, deviceId, appId, currentChildSnapshot = null) {
     if (!USE_MOCK) {
-      return request(
-        `/api/children/${encodeURIComponent(childId)}/web-categories/${encodeURIComponent(categoryId)}/toggle`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ deviceId }),
-        }
+      const updatedApps = (currentChildSnapshot?.apps || []).filter((a) => a.id !== appId);
+      const payload = toPolicyApiPayload(currentChildSnapshot, {
+        app_rules: updatedApps.map((a) => ({
+          id: a.id,
+          name: a.name,
+          process_name: a.processName,
+          sha256: a.sha256,
+          group: a.group,
+          blocked: Boolean(a.blocked),
+        })),
+      });
+      await saveAndActivatePolicyReal(childId, payload);
+      return { state: await hydrateDashboardStateReal() };
+    }
+    await delay(120);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    const idx = child.apps.findIndex((a) => a.id === appId);
+    if (idx === -1) throw new ApiError('Không tìm thấy ứng dụng.', 404);
+    const removed = child.apps[idx];
+    child.apps.splice(idx, 1);
+    bumpPolicy(child, device);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Ứng dụng ${removed.name}`,
+      'Xóa khỏi danh sách kiểm soát'
+    );
+    return { state: cloneState() };
+  },
+
+  async addCustomDomain(childId, deviceId, { domain, mode, note = '' }) {
+    const cleanDomain = normalizeDomainInput(domain);
+    const targetMode = mode === 'allow' ? 'allow' : 'block';
+    if (targetMode === 'block' && isNt6ProtectedDomain(cleanDomain)) {
+      throw new ApiError(
+        `Tên miền ${cleanDomain} thuộc danh sách miễn chặn vĩnh viễn (NT6: cổng trường học / tổng đài 111) và không thể bị chặn.`,
+        403
       );
     }
-    await delay(140);
+    if (!USE_MOCK) {
+      throw new ApiError(
+        'API Contract v0.6 chưa có trường custom_domains trên Policy — đã ghi đề xuất cho TV2 trong README_DASHBOARD.md.',
+        501
+      );
+    }
+    await delay(120);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    if (!Array.isArray(child.customDomains)) child.customDomains = [];
+    if (child.customDomains.some((d) => d.domain === cleanDomain)) {
+      throw new ApiError(`Tên miền ${cleanDomain} đã tồn tại trong danh sách.`, 409);
+    }
+    const item = {
+      id: `dom-${Date.now().toString(36)}`,
+      domain: cleanDomain,
+      mode: targetMode,
+      note: note.trim() || (targetMode === 'allow' ? 'Được phụ huynh cho phép' : 'Bị phụ huynh chặn'),
+      addedAt: shortTime(),
+    };
+    child.customDomains.unshift(item);
+    bumpPolicy(child, device);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      'Chưa có quy tắc tên miền',
+      `Tên miền ${cleanDomain}: ${targetMode === 'allow' ? 'Cho phép' : 'Chặn'}`
+    );
+    return { domain: item, state: cloneState() };
+  },
+
+  async toggleCustomDomain(childId, deviceId, domainId) {
+    if (!USE_MOCK) {
+      throw new ApiError(
+        'API Contract v0.6 chưa có trường custom_domains trên Policy.',
+        501
+      );
+    }
+    await delay(120);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    const target = (child.customDomains || []).find((d) => d.id === domainId);
+    if (!target) throw new ApiError('Không tìm thấy tên miền.', 404);
+    const nextMode = target.mode === 'block' ? 'allow' : 'block';
+    if (nextMode === 'block' && isNt6ProtectedDomain(target.domain)) {
+      throw new ApiError(`Không thể chặn tên miền bảo vệ NT6 (${target.domain}).`, 403);
+    }
+    const oldLabel = target.mode === 'block' ? 'Chặn' : 'Cho phép';
+    target.mode = nextMode;
+    const newLabel = target.mode === 'block' ? 'Chặn' : 'Cho phép';
+    bumpPolicy(child, device);
+    pushAudit(`Phụ huynh (${mockStore.parentName})`, `${target.domain}: ${oldLabel}`, `${target.domain}: ${newLabel}`);
+    return { state: cloneState() };
+  },
+
+  async deleteCustomDomain(childId, deviceId, domainId) {
+    if (!USE_MOCK) {
+      throw new ApiError(
+        'API Contract v0.6 chưa có trường custom_domains trên Policy.',
+        501
+      );
+    }
+    await delay(120);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    const list = child.customDomains || [];
+    const idx = list.findIndex((d) => d.id === domainId);
+    if (idx === -1) throw new ApiError('Không tìm thấy tên miền.', 404);
+    const removed = list[idx];
+    list.splice(idx, 1);
+    bumpPolicy(child, device);
+    pushAudit(`Phụ huynh (${mockStore.parentName})`, `Tên miền ${removed.domain}`, 'Xóa khỏi danh sách tùy chỉnh');
+    return { state: cloneState() };
+  },
+
+  async toggleWebCategory(childId, deviceId, categoryId, currentChildSnapshot = null) {
+    if (!USE_MOCK) {
+      const updatedIds = (currentChildSnapshot?.webCategories || [])
+        .map((c) => (c.id === categoryId ? { ...c, blocked: !c.blocked } : c))
+        .filter((c) => c.blocked)
+        .map((c) => c.id);
+      const payload = toPolicyApiPayload(currentChildSnapshot, {
+        blocked_web_categories: updatedIds,
+      });
+      await saveAndActivatePolicyReal(childId, payload);
+      return { state: await hydrateDashboardStateReal() };
+    }
+    await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
     const cat = child.webCategories.find((c) => c.id === categoryId);
     if (!cat) throw new ApiError('Không tìm thấy nhóm phân loại web.', 404);
     const oldState = cat.blocked ? 'Đang chặn' : 'Đang mở';
     cat.blocked = !cat.blocked;
     const newState = cat.blocked ? 'Đang chặn' : 'Đang mở';
-    device.policyVersion += 1;
+    bumpPolicy(child, device);
     pushAudit(`Phụ huynh (${mockStore.parentName})`, `Nhóm Web ${cat.name}: ${oldState}`, `Nhóm Web ${cat.name}: ${newState}`);
     return { state: cloneState() };
   },
 
-  async toggleSafeSearch(childId, deviceId) {
+  async toggleSafeSearch(childId, deviceId, currentChildSnapshot = null) {
     if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/safesearch/toggle`, {
-        method: 'POST',
-        body: JSON.stringify({ deviceId }),
+      const payload = toPolicyApiPayload(currentChildSnapshot, {
+        safe_search_enabled: !currentChildSnapshot?.safeSearchEnabled,
       });
+      await saveAndActivatePolicyReal(childId, payload);
+      return { state: await hydrateDashboardStateReal() };
     }
-    await delay(140);
+    await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
     const oldState = child.safeSearchEnabled ? 'Bật' : 'Tắt';
     child.safeSearchEnabled = !child.safeSearchEnabled;
     const newState = child.safeSearchEnabled ? 'Bật' : 'Tắt';
-    device.policyVersion += 1;
+    bumpPolicy(child, device);
     pushAudit(`Phụ huynh (${mockStore.parentName})`, `SafeSearch: ${oldState}`, `SafeSearch: ${newState}`);
     return { state: cloneState() };
   },
 
-  async exportReportCsv(childId) {
+  async getPolicy(childId, deviceId) {
     if (!USE_MOCK) {
-      const res = await request(`/api/reports/${encodeURIComponent(childId)}/export.csv`);
-      const blob = await res.blob();
-      triggerDownload(blob, `ogk-report-${childId}.csv`);
-      return;
+      const res = await request(`/children/${encodeURIComponent(childId)}/policies/active`);
+      const pol = res.policy || {};
+      return {
+        policy_id: pol.id,
+        policy_version: res.policy_version ?? pol.version,
+        updated_at: pol.created_at,
+        hmac_digest: res.hmac_signature || '',
+        weekday_limit_min: pol.weekday_limit_min,
+        weekend_limit_min: pol.weekend_limit_min,
+        safe_search: pol.safe_search_enabled,
+        blocked_apps_count: (pol.app_rules || []).filter((a) => a.blocked).length,
+        blocked_categories_count: (pol.blocked_web_categories || []).length,
+        custom_domains_count: 0,
+      };
     }
-    const { child } = findChildAndDevice(childId);
+    await delay(60);
+    const { child, device } = findChildAndDevice(childId, deviceId);
+    return {
+      policy_id: child.policyMeta?.policyId || `POL-${child.id.toUpperCase()}-V01`,
+      policy_version: device?.policyVersion || 1,
+      updated_at: child.policyMeta?.updatedAt || 'Mới nhất',
+      hmac_digest: child.policyMeta?.hmacDigest || '9f86d081884c7d65',
+      weekday_limit_min: child.schedule.weekdayLimitMin,
+      weekend_limit_min: child.schedule.weekendLimitMin,
+      safe_search: child.safeSearchEnabled,
+      blocked_apps_count: child.apps.filter((a) => a.blocked).length,
+      blocked_categories_count: child.webCategories.filter((c) => c.blocked).length,
+      custom_domains_count: (child.customDomains || []).length,
+    };
+  },
+
+  async getEvents({ childId, deviceId = '', type = 'all', page = 1, pageSize = 50 } = {}) {
+    if (!USE_MOCK) {
+      const params = new URLSearchParams();
+      if (childId) params.set('child_id', childId);
+      if (type && type !== 'all') params.set('type', type);
+      params.set('page', String(page));
+      params.set('page_size', String(pageSize));
+      const res = await request(`/events?${params.toString()}`);
+      const list = Array.isArray(res?.events) ? res.events : [];
+      const filtered = deviceId ? list.filter((e) => e.device_id === deviceId) : list;
+      return {
+        events: filtered,
+        total: res?.total ?? filtered.length,
+        page: res?.page ?? page,
+        page_size: res?.page_size ?? pageSize,
+      };
+    }
+    await delay(100);
+    const all = Array.isArray(mockStore.events) ? mockStore.events : [];
+    const filtered = all.filter((ev) => {
+      if (childId && ev.child_id !== childId) return false;
+      if (deviceId && ev.device_id !== deviceId && ev.device_id !== 'unpaired') return false;
+      if (type && type !== 'all' && ev.type !== type) return false;
+      return true;
+    });
+    const start = (page - 1) * pageSize;
+    return {
+      events: structuredClone(filtered.slice(start, start + pageSize)),
+      total: filtered.length,
+      page,
+      page_size: pageSize,
+    };
+  },
+
+  async exportReportCsv(childId, childSnapshot = null) {
+    const child = childSnapshot || (USE_MOCK ? findChild(childId) : null);
+    if (!child) throw new ApiError('Chưa có dữ liệu báo cáo để xuất CSV.', 404);
     const rows = [
       ['OpenGuardKid - Bao cao su dung minh bach (NT2)'],
       ['Ho so tre', child.name],
@@ -733,18 +1582,18 @@ export const apiClient = {
       ['Top Ten mien cap 2 (NT2)', 'Nhom', 'Phut'],
       ...child.report.topDomains.map((dom) => [dom.domain, dom.category, dom.minutes]),
     ];
-    const csv = '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-    triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `ogk-report-${child.id}.csv`);
+    const csv =
+      '\uFEFF' +
+      rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    triggerDownload(
+      new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+      `ogk-report-${child.id}.csv`
+    );
   },
 
-  async exportReportPdf(childId) {
-    if (!USE_MOCK) {
-      const res = await request(`/api/reports/${encodeURIComponent(childId)}/export.pdf`);
-      const blob = await res.blob();
-      triggerDownload(blob, `ogk-report-${childId}.pdf`);
-      return;
-    }
-    const { child } = findChildAndDevice(childId);
+  async exportReportPdf(childId, childSnapshot = null) {
+    const child = childSnapshot || (USE_MOCK ? findChild(childId) : null);
+    if (!child) throw new ApiError('Chưa có dữ liệu báo cáo để xuất PDF.', 404);
     const lines = [
       'OpenGuardKid - Bao cao minh bach 7 ngay (NT2 & NT5)',
       `Ho so: ${child.name} (${child.id})`,
@@ -760,12 +1609,10 @@ export const apiClient = {
 
   async deleteChildData(childId, deviceId) {
     if (!USE_MOCK) {
-      return request(`/api/children/${encodeURIComponent(childId)}/data`, {
-        method: 'DELETE',
-        body: JSON.stringify({ deviceId }),
-      });
+      await request('/reports/retention/run', { method: 'POST' });
+      return { state: await hydrateDashboardStateReal() };
     }
-    await delay(280);
+    await delay(180);
     const { child } = findChildAndDevice(childId, deviceId);
     child.report = {
       blockedCountWeek: 0,
@@ -773,6 +1620,9 @@ export const apiClient = {
       topApps: [],
       topDomains: [],
     };
+    if (Array.isArray(mockStore.events)) {
+      mockStore.events = mockStore.events.filter((e) => e.child_id !== child.id);
+    }
     pushAudit(
       `Phụ huynh (${mockStore.parentName})`,
       `Dữ liệu hoạt động của ${child.name}`,
@@ -781,4 +1631,3 @@ export const apiClient = {
     return { state: cloneState() };
   },
 };
-

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { apiClient, DEMO_CREDENTIALS } from '../services/apiClient';
 
-export default function LoginPage({ onGoLanding, onGoRegister, onLoginSuccess }) {
+export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLoginSuccess }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -84,6 +84,16 @@ export default function LoginPage({ onGoLanding, onGoRegister, onLoginSuccess })
             </p>
           </div>
         </div>
+
+        {notice && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>{notice}</span>
+          </div>
+        )}
 
         {apiClient.isMockMode && (
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs space-y-2">
