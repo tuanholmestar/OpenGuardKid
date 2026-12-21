@@ -95,7 +95,7 @@ async def send_heartbeat(
     try:
         async with http_client as client:
             response = await client.post(
-                "/api/heartbeat",
+                "/heartbeat",
                 json_data=payload,
                 device_token=device_token,
             )

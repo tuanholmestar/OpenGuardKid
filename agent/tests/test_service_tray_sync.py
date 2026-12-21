@@ -165,7 +165,7 @@ async def test_agent_service_end_to_end_command_lock_enforces_and_acks(tmp_path)
 
     async def _post_side_effect(endpoint, json_data=None, device_token=None, extra_headers=None):
         called_endpoints.append(endpoint)
-        if endpoint == "/api/heartbeat":
+        if endpoint == "/heartbeat":
             return {
                 "policy_version": 1,
                 "policy_updated": False,

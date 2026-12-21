@@ -151,7 +151,7 @@ async def test_send_heartbeat_success():
     assert len(result.commands) == 1
     post_mock.assert_awaited_once()
     args, kwargs = post_mock.call_args
-    assert args[0] == "/api/heartbeat"
+    assert args[0] == "/heartbeat"
     assert kwargs["device_token"] == "secret-device-token"
 
 
