@@ -45,6 +45,8 @@ class PolicyCreateRequest(BaseModel):
     schedule_matrix: List[List[int]] = Field(default_factory=list)
     app_rules: List[AppRuleSchema] = Field(default_factory=list)
     blocked_web_categories: List[str] = Field(default_factory=list)
+    blocked_domains: List[str] = Field(default_factory=list)
+    allowed_domains: List[str] = Field(default_factory=list)
     safe_search_enabled: bool = Field(default=True)
 
 
@@ -60,6 +62,8 @@ class PolicyUpdateRequest(BaseModel):
     schedule_matrix: Optional[List[List[int]]] = None
     app_rules: Optional[List[AppRuleSchema]] = None
     blocked_web_categories: Optional[List[str]] = None
+    blocked_domains: Optional[List[str]] = None
+    allowed_domains: Optional[List[str]] = None
     safe_search_enabled: Optional[bool] = None
 
 
@@ -79,6 +83,8 @@ class PolicyResponse(BaseModel):
     schedule_matrix: List[List[int]]
     app_rules: List[dict]
     blocked_web_categories: List[str]
+    blocked_domains: List[str]
+    allowed_domains: List[str]
     safe_search_enabled: bool
     created_by_parent_id: Optional[str]
     created_at: str

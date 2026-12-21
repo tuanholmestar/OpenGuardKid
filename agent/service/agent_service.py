@@ -24,6 +24,7 @@ from agent.core.process_controller import EnforcementAction, ProcessController
 from agent.service.backend_sync import (
     CommandState,
     acknowledge_command,
+    fetch_device_access_requests,
     upload_pending_events,
 )
 from agent.service.heartbeat import HeartbeatResult, send_heartbeat
@@ -74,6 +75,7 @@ class AgentService:
         process_controller: Optional[ProcessController] = None,
         dns_filter: Optional[DNSPolicyFilter] = None,
         notifier: Optional[NotificationDispatcher] = None,
+        access_status_check_seconds: int = 30,
     ):
         self.store = store
         self.activity_source = activity_source
@@ -104,6 +106,9 @@ class AgentService:
         self.last_heartbeat_at: Optional[datetime] = None
         self.pending_commands: List[Dict[str, Any]] = []
         self.last_enforcement_actions: List[EnforcementAction] = []
+        self.access_status_check_seconds = access_status_check_seconds
+        self.last_access_status_check: Optional[datetime] = None
+        self._access_request_states: Dict[str, str] = {}
 
     def _load_cached_policy(self) -> Optional[AgentPolicy]:
         saved_policy = self.store.load_policy()
@@ -114,6 +119,8 @@ class AgentService:
             self.dns_filter.update_from_policy(
                 blocked_web_categories=self.policy.blocked_web_categories,
                 safe_search_enabled=self.policy.safe_search_enabled,
+                blocked_domains=self.policy.blocked_domains,
+                allowed_domains=self.policy.allowed_domains,
             )
 
     def record_dns_event(
@@ -342,6 +349,8 @@ class AgentService:
 
         self.backend_online = True
 
+        await self._sync_access_request_statuses(now, device_token)
+
         if hb_result.commands:
             await self._process_backend_commands(hb_result.commands, now, local_date, device_token)
 
@@ -486,6 +495,64 @@ class AgentService:
             result.signature_verified,
         )
         return result
+
+    async def _sync_access_request_statuses(
+        self,
+        now: datetime,
+        device_token: str,
+    ) -> None:
+        """Poll the authenticated device's own access-request statuses.
+
+        Runs inside the existing backend-sync cycle (so it is throttled by the
+        heartbeat interval, not continuous). Notifies the tray only on a
+        pending -> approved/rejected transition or on first sighting of an
+        already-resolved request, and never re-notifies the same resolution.
+        Pending requests produce no notification. Failures are logged and
+        skipped without altering known states (no stale results shown as new).
+        """
+        if not self.http_client:
+            return
+        if (
+            self.last_access_status_check is not None
+            and (now - self.last_access_status_check).total_seconds()
+            < self.access_status_check_seconds
+        ):
+            return
+        self.last_access_status_check = now
+
+        ok, requests_list, error = await fetch_device_access_requests(
+            self.http_client,
+            device_token,
+        )
+        if not ok:
+            self.store.log_event(
+                "access_status_sync_failed",
+                now,
+                details={"error": error or "unknown"},
+                dedupe_key=f"access_status_sync_failed:{now.date().isoformat()}",
+            )
+            return
+
+        for item in requests_list or []:
+            request_id = str(item.get("id") or "").strip()
+            if not request_id:
+                continue
+            new_status = str(item.get("status") or "").strip().lower()
+            if new_status not in ("pending", "approved", "rejected"):
+                continue
+            previous = self._access_request_states.get(request_id)
+            self._access_request_states[request_id] = new_status
+            if new_status == "pending":
+                # Never notify for pending; avoids repeated pending messages.
+                continue
+            if previous == new_status:
+                # Already surfaced this exact resolution on a previous poll.
+                continue
+            request_type = str(item.get("request_type") or "")
+            type_label = "thêm 15 phút" if request_type == "extra_time" else "báo chặn nhầm"
+            reply = str(item.get("parent_reply") or "").strip()
+            if self.notifier is not None:
+                self.notifier.notify_access_request_resolved(type_label, new_status, reply)
 
     async def run_cycle(
         self,

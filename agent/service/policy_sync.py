@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
-from agent.config import AgentConfig
+from agent.config import ENV_DEVELOPMENT, ENV_PRODUCTION, AgentConfig
 from agent.core.crypto import (
     CryptoError,
     PolicyVerifier,
@@ -21,6 +21,37 @@ from agent.core.logging import get_logger
 from agent.core.policy import AgentPolicy
 
 logger = get_logger("policy_sync")
+
+
+def _policy_verification_mode(config: AgentConfig) -> str:
+    """Return the only allowed verification mode, or raise CryptoError.
+
+    Production never falls back to checksum-only. Checksum-only is available only
+    when OGK_ENV=development AND OGK_ALLOW_CHECKSUM_ONLY_DEV=1. A key, when
+    present, always takes the Ed25519 path; invalid PEM fails closed there.
+    """
+    env = (config.env or ENV_PRODUCTION).strip().lower()
+    if env not in (ENV_PRODUCTION, ENV_DEVELOPMENT):
+        raise CryptoError("Invalid OGK_ENV; refusing policy verification")
+
+    if env == ENV_PRODUCTION and config.allow_checksum_only_dev:
+        raise CryptoError("Checksum-only fallback is disabled in production")
+
+    if config.ed25519_public_key_pem:
+        return "ed25519"
+
+    if env == ENV_DEVELOPMENT and config.allow_checksum_only_dev:
+        return "checksum_only_dev"
+
+    if env == ENV_PRODUCTION:
+        raise CryptoError(
+            "Production requires an Ed25519 public key; refusing checksum-only verification"
+        )
+
+    raise CryptoError(
+        "Development requires an Ed25519 public key or explicit "
+        "OGK_ALLOW_CHECKSUM_ONLY_DEV=1"
+    )
 
 
 @dataclass
@@ -59,7 +90,8 @@ def verify_and_parse_agent_policy(
     signature_verified = False
 
     try:
-        if config.ed25519_public_key_pem:
+        mode = _policy_verification_mode(config)
+        if mode == "ed25519":
             if not checksum or not signature or not signature_algorithm:
                 raise CryptoError("Missing checksum/signature fields for Ed25519 verification")
             verifier = PolicyVerifier(
@@ -74,11 +106,18 @@ def verify_and_parse_agent_policy(
                 key_id=key_id,
             )
             signature_verified = True
-        elif checksum:
-            # In dev mode without Ed25519 public key, still verify SHA-256 checksum
+        else:
+            # Explicit development-only checksum-only fallback. Never production.
+            if not checksum:
+                raise CryptoError("Missing checksum for development checksum-only policy")
             canonical = canonicalize_policy_for_verification(policy_data)
             if not verify_checksum(canonical, checksum):
                 raise CryptoError("Policy checksum verification failed")
+            signature_verified = False
+            logger.warning(
+                "Policy accepted with SHA-256 checksum only in explicit development "
+                "mode; this is not production-verified"
+            )
     except CryptoError as error:
         logger.error("Policy integrity verification failed: %s", error)
         return PolicySyncResult(

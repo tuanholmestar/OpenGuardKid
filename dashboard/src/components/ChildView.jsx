@@ -10,6 +10,7 @@ export default function ChildView({ activeChild, activeDevice, auditLogs, onBack
   const [feedback, setFeedback] = useState(null);
 
   const remaining = Math.max(0, activeChild.dailyLimitMin - activeChild.usedTodayMin);
+  const isReal = apiClient.isMockMode === false;
 
   const handleSubmitRequest = async (e) => {
     e.preventDefault();
@@ -119,7 +120,19 @@ export default function ChildView({ activeChild, activeDevice, auditLogs, onBack
             <h3 className="text-sm font-bold text-slate-900">
               Gửi yêu cầu tới Bố/Mẹ (Nguyên tắc NT3)
             </h3>
-            <form onSubmit={handleSubmitRequest} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            {isReal ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900 space-y-2">
+                <p className="font-semibold">
+                  Yêu cầu gửi qua OpenGuardKids Agent trên máy tính của em
+                </p>
+                <p>
+                  Ở chế độ thật, con không gõ yêu cầu ở màn hình web này. Hãy mở tray OpenGuardKids trên máy tính,
+                  chọn “Gửi yêu cầu” để nhờ Bố/Mẹ duyệt thêm giờ hoặc báo trang bị chặn nhầm. Chỉ khi Bố/Mẹ đồng ý,
+                  quyền truy cập sẽ được cập nhật; nếu từ chối, con vẫn có thể hiểu lý do ở màn hình Tổng quan.
+                </p>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitRequest} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
               <div className="sm:col-span-4">
                 <select
                   value={reqType}
@@ -168,8 +181,8 @@ export default function ChildView({ activeChild, activeDevice, auditLogs, onBack
                 </button>
               </div>
             </form>
-
-            {feedback && (
+            )}
+            {!isReal && feedback && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs sm:text-sm text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{feedback}</span>

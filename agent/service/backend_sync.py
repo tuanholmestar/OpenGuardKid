@@ -285,3 +285,37 @@ async def submit_access_request(
     except (AgentConnectionError, AgentTimeoutError, AgentAPIError, AgentHTTPError) as error:
         logger.warning("Failed to submit access request: %s", error)
         return False, None, str(error)
+
+
+async def fetch_device_access_requests(
+    http_client: HTTPClient,
+    device_token: str,
+) -> Tuple[bool, Optional[List[Dict[str, Any]]], Optional[str]]:
+    """Fetch the authenticated device's own access-request statuses (GET /access-requests/device/status).
+
+    Returns (ok, requests, error). On any failure (timeout/connection/API error)
+    returns ok=False so callers can skip this cycle without crashing or
+    notifying. The endpoint scopes results to the authenticated device, so the
+    agent only ever observes its own requests.
+    """
+    if not device_token:
+        return False, None, "Agent chưa được ghép nối (thiếu device token)."
+    try:
+        async with http_client as client:
+            response = await client.get(
+                "/access-requests/device/status",
+                device_token=device_token,
+            )
+    except (AgentConnectionError, AgentTimeoutError, AgentAPIError, AgentHTTPError) as error:
+        logger.warning("Failed to fetch device access-request status: %s", error)
+        return False, None, str(error)
+
+    if not isinstance(response, dict):
+        return False, None, "Phản hồi backend không hợp lệ (không phải JSON object)."
+    requests_list = response.get("requests")
+    if requests_list is None and response == {}:
+        # Tolerant of empty/placeholder responses in tests and older gateways.
+        requests_list = []
+    if not isinstance(requests_list, list):
+        return False, None, "Phản hồi backend không hợp lệ (thiểu 'requests' là danh sách)."
+    return True, requests_list, None

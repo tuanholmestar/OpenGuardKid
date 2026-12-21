@@ -408,3 +408,84 @@ class TestRetention:
         new_still = db_session.query(Event).filter(Event.subject == "NewApp").first()
         assert old_still is None
         assert new_still is not None
+
+
+class TestDeviceAccessRequestStatus:
+    """Agent (device Bearer) can read only its own request statuses."""
+
+    def _second_device(self, db_session, child, token="dev2-token"):
+        device2 = Device(id="rep-dev2", child_id=child.id, name="Rep Device 2",
+                         device_token_hash=_hash_token(token), is_active=True)
+        db_session.add(device2)
+        db_session.commit()
+        return device2
+
+    def test_returns_only_own_requests(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        device2 = self._second_device(db_session, child)
+        db_session.add_all([
+            AccessRequest(id="ar-own", child_id=child.id, device_id=device.id,
+                         request_type="extra_time", requested_value="15", reason="x",
+                         status="pending"),
+            AccessRequest(id="ar-other", child_id=child.id, device_id=device2.id,
+                         request_type="false_positive", requested_value="evil.com", reason="y",
+                         status="approved"),
+        ])
+        db_session.commit()
+
+        response = client.get("/access-requests/device/status",
+                              headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 200
+        ids = {r["id"] for r in response.json()["requests"]}
+        assert "ar-own" in ids
+        assert "ar-other" not in ids  # other device's request not leaked
+
+    def test_requires_bearer_and_rejects_revoked(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        # No token
+        assert client.get("/access-requests/device/status").status_code == 401
+        # Invalid token
+        assert client.get("/access-requests/device/status",
+                          headers={"Authorization": "Bearer nope"}).status_code == 401
+        # Revoked device
+        revoked = Device(id="rep-revoked2", child_id=child.id, name="Revoked",
+                         device_token_hash=_hash_token("revoked-token2"), is_active=False)
+        db_session.add(revoked)
+        db_session.commit()
+        assert client.get("/access-requests/device/status",
+                          headers={"Authorization": "Bearer revoked-token2"}).status_code == 401
+
+    def test_reflects_pending_approved_rejected_with_reply(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        now = datetime.now(timezone.utc)
+        db_session.add_all([
+            AccessRequest(id="ar-p", child_id=child.id, device_id=device.id,
+                         request_type="extra_time", requested_value="15", reason="x",
+                         status="pending"),
+            AccessRequest(id="ar-a", child_id=child.id, device_id=device.id,
+                         request_type="extra_time", requested_value="15", reason="x",
+                         status="approved", parent_reply="Được", resolved_at=now),
+            AccessRequest(id="ar-r", child_id=child.id, device_id=device.id,
+                         request_type="false_positive", requested_value="bad.com", reason="y",
+                         status="rejected", parent_reply="Không", resolved_at=now),
+        ])
+        db_session.commit()
+
+        response = client.get("/access-requests/device/status",
+                              headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 200
+        by_id = {r["id"]: r for r in response.json()["requests"]}
+        assert set(by_id) == {"ar-p", "ar-a", "ar-r"}
+        assert by_id["ar-p"]["status"] == "pending"
+        assert by_id["ar-a"]["status"] == "approved"
+        assert by_id["ar-a"]["parent_reply"] == "Được"
+        assert by_id["ar-a"]["resolved_at"] is not None
+        assert by_id["ar-r"]["status"] == "rejected"
+        assert by_id["ar-r"]["parent_reply"] == "Không"
+
+    def test_empty_when_no_requests(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        response = client.get("/access-requests/device/status",
+                              headers={"Authorization": "Bearer rep-token"})
+        assert response.status_code == 200
+        assert response.json()["requests"] == []

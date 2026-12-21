@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from agent.config import (
     AgentConfig,
@@ -21,6 +23,32 @@ from agent.config import (
 )
 
 IS_WINDOWS = platform.system() == "Windows"
+
+
+def _public_pem() -> str:
+    key = Ed25519PrivateKey.generate()
+    return key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+
+
+def _config(**overrides):
+    values = {
+        "backend_base_url": "http://localhost:8000",
+        "agent_version": "0.1.0",
+        "http_timeout_seconds": 10.0,
+        "pairing_code": None,
+        "child_id": "child-123",
+        "device_name": "Test Device",
+        "log_level": "INFO",
+        "ed25519_public_key_pem": None,
+        "ed25519_key_id": None,
+        "env": "production",
+        "allow_checksum_only_dev": False,
+    }
+    values.update(overrides)
+    return AgentConfig(**values)
 
 
 class TestAgentConfig:
@@ -129,6 +157,70 @@ class TestAgentConfig:
         )
         with pytest.raises(ValueError, match="OGK_DEVICE_NAME is required"):
             config.validate_for_pairing()
+
+
+class TestOperationValidation:
+    """Fail-closed production Ed25519 and explicit development fallback."""
+
+    def test_validate_production_missing_key_rejects(self):
+        config = _config()
+        with pytest.raises(ValueError, match="production requires a valid Ed25519"):
+            config.validate_for_operation()
+
+    def test_validate_production_invalid_key_rejects(self):
+        config = _config(ed25519_public_key_pem="not-a-pem")
+        with pytest.raises(ValueError, match="valid Ed25519"):
+            config.validate_for_operation()
+
+    def test_validate_production_valid_key_accepts(self):
+        config = _config(ed25519_public_key_pem=_public_pem(), ed25519_key_id="key-v1")
+        config.validate_for_operation()
+
+    def test_validate_development_without_fallback_or_key_rejects(self):
+        config = _config(env="development")
+        with pytest.raises(ValueError, match="development requires"):
+            config.validate_for_operation()
+
+    def test_validate_development_explicit_fallback_accepts(self):
+        config = _config(env="development", allow_checksum_only_dev=True)
+        config.validate_for_operation()
+
+    def test_validate_production_rejects_fallback_flag(self):
+        config = _config(allow_checksum_only_dev=True)
+        with pytest.raises(ValueError, match="only allowed when OGK_ENV=development"):
+            config.validate_for_operation()
+
+    def test_validate_development_invalid_key_rejects_even_with_fallback(self):
+        config = _config(
+            env="development",
+            allow_checksum_only_dev=True,
+            ed25519_public_key_pem="not-a-pem",
+        )
+        with pytest.raises(ValueError, match="valid Ed25519"):
+            config.validate_for_operation()
+
+    def test_from_env_default_is_production_without_fallback(self):
+        with patch.dict(os.environ, {}, clear=True):
+            config = AgentConfig.from_env()
+        assert config.env == "production"
+        assert config.allow_checksum_only_dev is False
+
+    def test_from_env_reads_development_and_fallback_flag(self):
+        env = {"OGK_ENV": "development", "OGK_ALLOW_CHECKSUM_ONLY_DEV": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            config = AgentConfig.from_env()
+        assert config.env == "development"
+        assert config.allow_checksum_only_dev is True
+
+    def test_from_env_rejects_unknown_mode(self):
+        with patch.dict(os.environ, {"OGK_ENV": "staging"}, clear=True):
+            with pytest.raises(ValueError, match="OGK_ENV must be"):
+                AgentConfig.from_env()
+
+    def test_from_env_rejects_invalid_fallback_bool(self):
+        with patch.dict(os.environ, {"OGK_ALLOW_CHECKSUM_ONLY_DEV": "maybe"}, clear=True):
+            with pytest.raises(ValueError, match="OGK_ALLOW_CHECKSUM_ONLY_DEV must be a boolean"):
+                AgentConfig.from_env()
 
 
 class TestConfigPaths:

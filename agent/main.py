@@ -136,6 +136,13 @@ async def run_agent(
     stop_event: Optional[asyncio.Event] = None,
 ) -> int:
     """Run the TV1 Windows Agent monitoring, enforcement, DNS proxy, tray UI, and backend sync loop."""
+    try:
+        config.validate_for_operation()
+    except ValueError as error:
+        logger.error("Startup configuration error: %s", error)
+        print(f"\n[Agent] Startup error: {error}")
+        return 2
+
     resolved_poll = _resolve_poll_seconds(poll_seconds)
     resolved_db = db_path or str(get_default_database_path())
     resolved_policy_file = policy_file if policy_file is not None else os.getenv("OPENGUARD_POLICY_FILE", "")
@@ -153,7 +160,17 @@ async def run_agent(
     store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
     dns_filter = DNSPolicyFilter()
     process_controller = ProcessController(dry_run=not enforce)
-    notifier = NotificationDispatcher()
+    tray_icon_ref = {"icon": None}
+
+    def _tray_notification_sink(title: str, message: str) -> None:
+        icon = tray_icon_ref.get("icon")
+        if icon is not None:
+            try:
+                icon.notify(message, title)
+            except Exception:
+                pass
+
+    notifier = NotificationDispatcher(sink=_tray_notification_sink)
 
     service = AgentService(
         store=store,
@@ -209,6 +226,7 @@ async def run_agent(
                 dispatcher=notifier,
             )
             tray_app.start()
+            tray_icon_ref["icon"] = tray_app._icon
 
         if once:
             sample = await service.run_cycle(force_sync=True)
@@ -232,6 +250,7 @@ async def run_agent(
     finally:
         if tray_app is not None:
             tray_app.stop()
+        tray_icon_ref["icon"] = None
         if dns_proxy is not None:
             dns_proxy.stop()
         store.close()
@@ -251,8 +270,10 @@ Environment variables:
   OGK_CHILD_ID            Child ID to pair device with
   OGK_DEVICE_NAME         Device name for identification
   OGK_LOG_LEVEL           Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
-  OGK_ED25519_PUBLIC_KEY_PEM  Ed25519 public key (base64 PEM) for policy verification
-  OGK_ED25519_KEY_ID         Key ID for policy verification
+  OGK_ENV                 Agent mode: production (default) or development
+  OGK_ED25519_PUBLIC_KEY_PEM  Ed25519 public key (base64 PEM) for policy verification; required in production
+  OGK_ED25519_KEY_ID      Key ID for policy verification
+  OGK_ALLOW_CHECKSUM_ONLY_DEV  Explicit development-only checksum-only fallback (requires OGK_ENV=development)
 
 Examples:
   # Pair a new device

@@ -5,6 +5,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agent.core.crypto import load_ed25519_public_key
+
+ENV_PRODUCTION = "production"
+ENV_DEVELOPMENT = "development"
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be a boolean (true/false, 1/0, yes/no, on/off)")
+
 
 @dataclass
 class AgentConfig:
@@ -19,6 +36,8 @@ class AgentConfig:
     log_level: str
     ed25519_public_key_pem: Optional[str]
     ed25519_key_id: Optional[str]
+    env: str = ENV_PRODUCTION
+    allow_checksum_only_dev: bool = False
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -33,6 +52,12 @@ class AgentConfig:
         ed25519_public_key_pem = os.getenv("OGK_ED25519_PUBLIC_KEY_PEM")
         ed25519_key_id = os.getenv("OGK_ED25519_KEY_ID")
 
+        env_raw = os.getenv("OGK_ENV", ENV_PRODUCTION).strip().lower()
+        if env_raw not in (ENV_PRODUCTION, ENV_DEVELOPMENT):
+            raise ValueError("OGK_ENV must be 'production' or 'development'")
+        env = ENV_DEVELOPMENT if env_raw == ENV_DEVELOPMENT else ENV_PRODUCTION
+        allow_checksum_only_dev = _parse_bool_env("OGK_ALLOW_CHECKSUM_ONLY_DEV", False)
+
         return cls(
             backend_base_url=backend_base_url,
             agent_version=agent_version,
@@ -43,6 +68,8 @@ class AgentConfig:
             log_level=log_level,
             ed25519_public_key_pem=ed25519_public_key_pem,
             ed25519_key_id=ed25519_key_id,
+            env=env,
+            allow_checksum_only_dev=allow_checksum_only_dev,
         )
 
     def validate_for_pairing(self) -> None:
@@ -55,10 +82,46 @@ class AgentConfig:
             raise ValueError("OGK_DEVICE_NAME is required for pairing")
 
     def validate_for_operation(self) -> None:
-        """Validate configuration required for normal operation (post-pairing)."""
-        # After pairing, device_token should be in DPAPI storage
-        # This method can be extended for future checkpoints
-        pass
+        """Validate configuration required for normal operation (post-pairing).
+
+        Production must have a valid Ed25519 public key. Checksum-only verification
+        is available only in development when explicitly enabled with
+        OGK_ALLOW_CHECKSUM_ONLY_DEV=1. Invalid keys fail closed; the key material
+        is never logged.
+        """
+        env = (self.env or ENV_PRODUCTION).strip().lower()
+        if env not in (ENV_PRODUCTION, ENV_DEVELOPMENT):
+            raise ValueError("OGK_ENV must be 'production' or 'development'")
+
+        if env == ENV_PRODUCTION and self.allow_checksum_only_dev:
+            raise ValueError(
+                "OGK_ALLOW_CHECKSUM_ONLY_DEV is only allowed when OGK_ENV=development"
+            )
+
+        if self.ed25519_public_key_pem:
+            try:
+                load_ed25519_public_key(self.ed25519_public_key_pem)
+            except Exception as exc:
+                raise ValueError(
+                    "OGK_ED25519_PUBLIC_KEY_PEM is not a valid Ed25519 public key"
+                ) from exc
+            return
+
+        if env == ENV_DEVELOPMENT and self.allow_checksum_only_dev:
+            # Explicit, opt-in development checksum-only mode.
+            return
+
+        if env == ENV_PRODUCTION:
+            raise ValueError(
+                "Missing OGK_ED25519_PUBLIC_KEY_PEM: production requires a valid "
+                "Ed25519 public key. For explicit development checksum-only testing, "
+                "set OGK_ENV=development and OGK_ALLOW_CHECKSUM_ONLY_DEV=1."
+            )
+
+        raise ValueError(
+            "Missing OGK_ED25519_PUBLIC_KEY_PEM: development requires either a valid "
+            "Ed25519 public key or explicit OGK_ALLOW_CHECKSUM_ONLY_DEV=1."
+        )
 
 
 def get_config_path() -> Path:

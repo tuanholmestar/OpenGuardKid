@@ -1,6 +1,13 @@
 import { buildDefaultMatrix, INITIAL_MOCK_STATE } from '../mocks/mockData.js';
 
 const USE_MOCK = (import.meta.env?.VITE_USE_MOCK ?? 'true') === 'true';
+
+// Test-only seam: lets real-mode (USE_MOCK=false) branches run against a stubbed
+// network in tests. Defaults to null (use USE_MOCK); production behavior unchanged.
+let mockOverride = null;
+function isMockModeActive() {
+  return mockOverride === null ? USE_MOCK : mockOverride;
+}
 const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const STATE_MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -171,6 +178,7 @@ function toPolicyApiPayload(child, overrides = {}) {
   const blockedWebCategories =
     overrides.blocked_web_categories ??
     child.webCategories.filter((c) => c.blocked).map((c) => c.id);
+  const domainFields = customDomainsToPolicyFields(child);
 
   return {
     name: overrides.name || `Policy ${child.name}`,
@@ -180,8 +188,51 @@ function toPolicyApiPayload(child, overrides = {}) {
     schedule_matrix: matrix,
     app_rules: appRules,
     blocked_web_categories: blockedWebCategories,
+    blocked_domains: overrides.blocked_domains ?? domainFields.blocked_domains,
+    allowed_domains: overrides.allowed_domains ?? domainFields.allowed_domains,
     safe_search_enabled: Boolean(overrides.safe_search_enabled ?? child.safeSearchEnabled),
   };
+}
+
+function customDomainsToPolicyFields(child) {
+  const blocked = [];
+  const allowed = [];
+  for (const d of child.customDomains || []) {
+    if (d.mode === 'allow') allowed.push(d.domain);
+    else blocked.push(d.domain);
+  }
+  return { blocked_domains: blocked, allowed_domains: allowed };
+}
+
+async function fetchCustomDomainsReal(childId) {
+  const activeRes = await request(`/children/${encodeURIComponent(childId)}/policies/active`);
+  const pol = activeRes?.policy;
+  if (!pol) return [];
+  return [
+    ...(pol.blocked_domains || []).map((d) => ({ id: `dom:blocked:${d}`, domain: d, mode: 'block', note: '', addedAt: '—' })),
+    ...(pol.allowed_domains || []).map((d) => ({ id: `dom:allow:${d}`, domain: d, mode: 'allow', note: '', addedAt: '—' })),
+  ];
+}
+
+async function applyCustomDomainsReal(childId, customDomains) {
+  const domainFields = customDomainsToPolicyFields({ customDomains });
+  const activeRes = await request(`/children/${encodeURIComponent(childId)}/policies/active`).catch(() => null);
+  let nextPolicy;
+  if (activeRes?.policy?.id) {
+    nextPolicy = await request(`/children/${encodeURIComponent(childId)}/policies/${encodeURIComponent(activeRes.policy.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(domainFields),
+    });
+  } else {
+    throw new ApiError(
+      'Trẻ này chưa có policy nào để cập nhật. Vui lòng tạo policy trước khi thay đổi tên miền.',
+      409
+    );
+  }
+  await request(`/children/${encodeURIComponent(childId)}/policies/${encodeURIComponent(nextPolicy.id)}/activate`, {
+    method: 'POST',
+  });
+  return { state: await hydrateDashboardStateReal() };
 }
 
 async function saveAndActivatePolicyReal(childId, partialPayload) {
@@ -301,7 +352,10 @@ async function hydrateDashboardStateReal(sessionUser) {
           algorithm: 'Ed25519 / HMAC-SHA256',
         },
         safeSearchEnabled: pol?.safe_search_enabled ?? true,
-        customDomains: [],
+        customDomains: [
+          ...(pol?.blocked_domains || []).map((d) => ({ id: `dom:blocked:${d}`, domain: d, mode: 'block', note: '', addedAt: '—' })),
+          ...(pol?.allowed_domains || []).map((d) => ({ id: `dom:allow:${d}`, domain: d, mode: 'allow', note: '', addedAt: '—' })),
+        ],
         apps,
         webCategories: baseCategories,
         report: {
@@ -618,7 +672,9 @@ function writeMockSession(user) {
 // Public API Methods (Mock Mode + Real Backend per docs/API_CONTRACT.md v0.6)
 // ---------------------------------------------------------------------------
 export const apiClient = {
-  isMockMode: USE_MOCK,
+  get isMockMode() {
+    return isMockModeActive();
+  },
 
   setUnauthorizedHandler(handler) {
     unauthorizedHandler = handler;
@@ -630,6 +686,15 @@ export const apiClient = {
     failedLoginCount = 0;
     lockedUntilEpoch = 0;
     writeMockSession(null);
+  },
+
+  // Test-only seams (no production behavior change; defaults preserve real modes).
+  __setUseMockForTests(value) {
+    mockOverride = value == null ? null : Boolean(value);
+  },
+  __getMockCustomDomainsForTests(childId) {
+    const child = mockStore.children.find((c) => c.id === childId) || mockStore.children[0];
+    return child ? structuredClone(child.customDomains || []) : [];
   },
 
   async getSession() {
@@ -1386,11 +1451,20 @@ export const apiClient = {
         403
       );
     }
-    if (!USE_MOCK) {
-      throw new ApiError(
-        'API Contract v0.6 chưa có trường custom_domains trên Policy — đã ghi đề xuất cho TV2 trong README_DASHBOARD.md.',
-        501
-      );
+    if (!isMockModeActive()) {
+      const current = await fetchCustomDomainsReal(childId);
+      if (current.some((d) => d.domain === cleanDomain)) {
+        throw new ApiError(`Tên miền ${cleanDomain} đã tồn tại trong danh sách.`, 409);
+      }
+      const item = {
+        id: `dom:${targetMode}:${cleanDomain}`,
+        domain: cleanDomain,
+        mode: targetMode,
+        note: note.trim() || (targetMode === 'allow' ? 'Được phụ huynh cho phép' : 'Bị phụ huynh chặn'),
+        addedAt: shortTime(),
+      };
+      const { state } = await applyCustomDomainsReal(childId, [item, ...current]);
+      return { domain: item, state };
     }
     await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
@@ -1416,11 +1490,17 @@ export const apiClient = {
   },
 
   async toggleCustomDomain(childId, deviceId, domainId) {
-    if (!USE_MOCK) {
-      throw new ApiError(
-        'API Contract v0.6 chưa có trường custom_domains trên Policy.',
-        501
-      );
+    if (!isMockModeActive()) {
+      const current = await fetchCustomDomainsReal(childId);
+      const target = current.find((d) => d.id === domainId);
+      if (!target) throw new ApiError('Không tìm thấy tên miền.', 404);
+      const nextMode = target.mode === 'block' ? 'allow' : 'block';
+      if (nextMode === 'block' && isNt6ProtectedDomain(target.domain)) {
+        throw new ApiError(`Không thể chặn tên miền bảo vệ NT6 (${target.domain}).`, 403);
+      }
+      const next = current.map((d) => (d.id === domainId ? { ...d, mode: nextMode } : d));
+      const { state } = await applyCustomDomainsReal(childId, next);
+      return { state };
     }
     await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
@@ -1439,11 +1519,14 @@ export const apiClient = {
   },
 
   async deleteCustomDomain(childId, deviceId, domainId) {
-    if (!USE_MOCK) {
-      throw new ApiError(
-        'API Contract v0.6 chưa có trường custom_domains trên Policy.',
-        501
-      );
+    if (!isMockModeActive()) {
+      const current = await fetchCustomDomainsReal(childId);
+      const idx = current.findIndex((d) => d.id === domainId);
+      if (idx === -1) throw new ApiError('Không tìm thấy tên miền.', 404);
+      const removed = current[idx];
+      const next = current.filter((d) => d.id !== domainId);
+      const { state } = await applyCustomDomainsReal(childId, next);
+      return { domain: removed, state };
     }
     await delay(120);
     const { child, device } = findChildAndDevice(childId, deviceId);
@@ -1513,7 +1596,7 @@ export const apiClient = {
         safe_search: pol.safe_search_enabled,
         blocked_apps_count: (pol.app_rules || []).filter((a) => a.blocked).length,
         blocked_categories_count: (pol.blocked_web_categories || []).length,
-        custom_domains_count: 0,
+        custom_domains_count: (pol.blocked_domains || []).length + (pol.allowed_domains || []).length,
       };
     }
     await delay(60);

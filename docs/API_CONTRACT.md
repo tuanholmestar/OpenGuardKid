@@ -484,9 +484,14 @@ The Child is determined by the Backend from the Device resolved via the Device T
 }
 ```
 
-The canonical policy JSON contains exactly: `child_id`, `name`, `version`, `weekday_limit_min`, `weekend_limit_min`, `group_limits`, `schedule_matrix`, `app_rules`, `blocked_web_categories`, `safe_search_enabled` — serialized with sorted keys and compact separators. The Agent recomputes the SHA-256 checksum and verifies the Ed25519 signature against its configured public key (and `key_id`, when configured) before accepting the policy. In production the Backend always signs with Ed25519; HMAC-SHA256 appears only as a development fallback when no Ed25519 keys are configured, and such policies must not be treated as production-verified.
+The canonical policy JSON contains exactly 12 fields: `child_id`, `name`, `version`, `weekday_limit_min`, `weekend_limit_min`, `group_limits`, `schedule_matrix`, `app_rules`, `blocked_web_categories`, `blocked_domains`, `allowed_domains`, `safe_search_enabled` — serialized with sorted keys and compact separators. The Agent recomputes the SHA-256 checksum and verifies the Ed25519 signature against its configured public key (and `key_id`, when configured) before accepting the policy. In production the Backend always signs with Ed25519; HMAC-SHA256 appears only as a backend development fallback when no Ed25519 keys are configured, and such policies must not be treated as production-verified.
 
-**Errors:** 401 (invalid/missing Device Token), 404 (no active policy for the device's child)
+**Agent verification environment (fail-closed):**
+- Production (`OGK_ENV=production`, default) requires a valid Ed25519 public key (`OGK_ED25519_PUBLIC_KEY_PEM`) and optional key ID. A missing or invalid key fails startup validation or policy verification before any policy is applied. HMAC-SHA256 and checksum-only are never accepted as production substitutes.
+- Development (`OGK_ENV=development`) may use SHA-256 checksum-only only when `OGK_ALLOW_CHECKSUM_ONLY_DEV=1` is explicitly set. Without that flag, development also requires Ed25519. An invalid key fails closed even when the fallback flag is set.
+- A failed verification never replaces the active policy; the agent keeps the last verified policy and logs the failure.
+
+**Errors:** 401 (invalid/missing Device Token), 404 (no active policy for the device's child), verification failure (policy not applied; previous policy retained).
 
 ---
 
@@ -570,7 +575,7 @@ All errors follow RFC 7807 / FastAPI default:
 | Origin validation | `ALLOWED_ORIGINS` config on Dashboard cookie-session mutating requests (Bearer Device Token endpoints do not require Origin/Referer) |
 | Device token security | SHA-256 hash stored, never returned after pairing |
 | Pairing code security | HMAC-SHA256 with pepper, 10-min expiry, max 5 attempts, single-use |
-| Policy integrity | SHA-256 checksum + Ed25519 signature (production); HMAC-SHA256 is development fallback only |
+| Policy integrity | SHA-256 checksum + Ed25519 signature (production, required); checksum-only only with explicit OGK_ENV=development and OGK_ALLOW_CHECKSUM_ONLY_DEV=1 |
 | Audit log sanitization | Removes passwords, tokens, secrets from old/new values |
 | Audit log immutability | No DELETE/PATCH endpoints |
 | Input validation | Pydantic schemas with strict constraints |

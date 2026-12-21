@@ -210,3 +210,42 @@ def resolve_access_request(
         "resolved_at": access_request.resolved_at.isoformat() if access_request.resolved_at else None,
         "handled_by": access_request.handled_by,
     }
+
+
+@router.get(
+    "/device/status",
+    summary="List access requests for the authenticated device (Agent)",
+)
+def list_my_access_requests(
+    status: Optional[str] = Query(default=None, pattern="^(pending|approved|rejected)$"),
+    device: Device = Depends(get_current_device),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return access requests owned by the authenticated device.
+
+    The device is derived from the Bearer token (never a client-supplied
+    ``device_id``), so an agent can only ever observe its own requests. The
+    response is intentionally minimal: no parent identifiers or internal
+    ownership fields. Used by the Agent to poll resolution status and surface
+    approvals/rejections on the tray.
+    """
+    query = select(AccessRequest).where(AccessRequest.device_id == device.id)
+    if status:
+        query = query.where(AccessRequest.status == status)
+    query = query.order_by(AccessRequest.created_at.desc()).limit(50)
+    rows = db.execute(query).scalars().all()
+
+    return {
+        "requests": [
+            {
+                "id": r.id,
+                "request_type": r.request_type,
+                "requested_value": r.requested_value,
+                "status": r.status,
+                "parent_reply": r.parent_reply,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
+            }
+            for r in rows
+        ]
+    }
