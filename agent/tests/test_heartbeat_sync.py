@@ -232,7 +232,8 @@ async def test_fetch_active_policy_downloads_and_caches_in_agent_service(tmp_pat
         record = store.load_policy_record()
         assert record["policy_version"] == 2
         assert record["integrity"]["signature_verified"] is True
-        event_types = [e["type"] for e in store.pending_events()]
+        rows = store.connection.execute("SELECT event_type FROM events").fetchall()
+        event_types = [r["event_type"] for r in rows]
         assert "policy_synced" in event_types
     finally:
         store.close()

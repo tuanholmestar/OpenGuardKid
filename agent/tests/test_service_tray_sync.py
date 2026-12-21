@@ -1,0 +1,294 @@
+"""Tests for TV1 Backend event/command/access-request sync, Windows Service runner, and Tray UI."""
+
+import asyncio
+import threading
+import time
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from agent.config import AgentConfig
+from agent.core.activity import ActivitySample
+from agent.core.dns_proxy import DNSPolicyFilter
+from agent.core.http_client import HTTPClient
+from agent.core.process_controller import ProcessController, ProcessInfo
+from agent.service.agent_service import AgentService
+from agent.service.backend_sync import (
+    CommandState,
+    acknowledge_command,
+    map_event_to_backend_payload,
+    submit_access_request,
+    upload_pending_events,
+)
+from agent.service.windows_service import (
+    AgentServiceRunner,
+    install_background_service,
+    uninstall_background_service,
+)
+from agent.storage.event_store import EventStore
+from agent.tray.tray_app import AgentTrayApp, NotificationDispatcher, TrayStatusSnapshot
+
+
+class _FakeHTTPClient(HTTPClient):
+    def __init__(self, *, post_mock=None, get_mock=None):
+        super().__init__(base_url="http://localhost:8000", timeout=5.0, agent_version="0.1.0")
+        self._post_mock = post_mock or AsyncMock(return_value={})
+        self._get_mock = get_mock or AsyncMock(return_value={})
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        return None
+
+    async def post(self, endpoint, json_data, device_token=None, extra_headers=None):
+        return await self._post_mock(
+            endpoint,
+            json_data=json_data,
+            device_token=device_token,
+            extra_headers=extra_headers,
+        )
+
+    async def get(self, endpoint, device_token=None, extra_headers=None):
+        return await self._get_mock(
+            endpoint,
+            device_token=device_token,
+            extra_headers=extra_headers,
+        )
+
+
+def test_map_event_to_backend_payload_matches_7_field_schema():
+    event = {
+        "event_id": 42,
+        "ts": "2026-12-21T02:00:00+00:00",
+        "device_id": "dev_1",
+        "child_id": "child_1",
+        "type": "blocked_domain",
+        "subject": "roblox.com",
+        "duration_sec": 0,
+    }
+    payload = map_event_to_backend_payload(event, default_policy_id="pol_1")
+    assert set(payload.keys()) == {
+        "ts",
+        "device_id",
+        "child_id",
+        "type",
+        "subject",
+        "duration_sec",
+        "policy_id",
+    }
+    assert payload["type"] == "blocked_domain"
+    assert payload["policy_id"] == "pol_1"
+
+    # Diagnostic-only event is not uploaded
+    diag = {
+        "event_id": 43,
+        "ts": "2026-12-21T02:00:00+00:00",
+        "device_id": "dev_1",
+        "child_id": "child_1",
+        "type": "heartbeat_failed",
+        "subject": None,
+        "duration_sec": 0,
+    }
+    assert map_event_to_backend_payload(diag, default_policy_id="pol_1") is None
+
+
+def test_command_state_applies_lock_unlock_bonus_and_pause():
+    now = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+    state = CommandState()
+
+    assert state.apply_command({"command_type": "lock", "parameters": {"message": "Ngủ thôi"}}, now) == "lock"
+    assert state.is_locked is True
+    assert state.lock_message == "Ngủ thôi"
+
+    assert state.apply_command({"command_type": "unlock"}, now) == "unlock"
+    assert state.is_locked is False
+
+    assert state.apply_command({"command_type": "bonus_15m"}, now) == "bonus_15m"
+    assert state.effective_bonus_minutes(now.date()) == 15
+
+    assert state.apply_command({"command_type": "pause_2h"}, now) == "pause_2h"
+    assert state.is_paused(now) is True
+
+
+@pytest.mark.asyncio
+async def test_upload_events_ack_command_and_submit_access_request():
+    post_mock = AsyncMock(return_value={"id": "ok", "status": "acknowledged"})
+    client = _FakeHTTPClient(post_mock=post_mock)
+
+    events = [
+        {
+            "event_id": 10,
+            "ts": "2026-12-21T02:00:00+00:00",
+            "device_id": "dev_1",
+            "child_id": "child_1",
+            "type": "blocked_app",
+            "subject": "RobloxPlayerBeta.exe",
+            "duration_sec": 0,
+            "policy_id": "pol_1",
+        },
+        {
+            "event_id": 11,
+            "ts": "2026-12-21T02:00:00+00:00",
+            "device_id": "dev_1",
+            "child_id": "child_1",
+            "type": "heartbeat_failed",
+            "subject": None,
+            "duration_sec": 0,
+        },
+    ]
+    upload_res = await upload_pending_events(client, "tok", events, default_policy_id="pol_1")
+    assert upload_res.synced_ids == [10]
+    assert upload_res.skipped_local_ids == [11]
+
+    acked = await acknowledge_command(client, "tok", "cmd_123")
+    assert acked is True
+
+    ok, data, err = await submit_access_request(
+        client,
+        "tok",
+        child_id="child_1",
+        device_id="dev_1",
+        request_type="extra_time",
+        requested_value="15m",
+        reason="Làm bài tập",
+    )
+    assert ok is True
+    assert err is None
+    assert data is not None
+
+
+@pytest.mark.asyncio
+async def test_agent_service_end_to_end_command_lock_enforces_and_acks(tmp_path):
+    called_endpoints = []
+
+    async def _post_side_effect(endpoint, json_data=None, device_token=None, extra_headers=None):
+        called_endpoints.append(endpoint)
+        if endpoint == "/api/heartbeat":
+            return {
+                "policy_version": 1,
+                "policy_updated": False,
+                "commands": [
+                    {
+                        "id": "cmd_lock_1",
+                        "command_type": "lock",
+                        "parameters": {"message": "Đến giờ nghỉ"},
+                    }
+                ],
+                "server_time": "2026-12-21T09:00:00Z",
+            }
+        return {"id": "ok", "status": "acknowledged"}
+
+    client = _FakeHTTPClient(post_mock=AsyncMock(side_effect=_post_side_effect))
+    config = AgentConfig(
+        backend_base_url="http://localhost:8000",
+        agent_version="0.1.0",
+        http_timeout_seconds=5.0,
+        pairing_code=None,
+        child_id="child_1",
+        device_name="PC",
+        log_level="INFO",
+        ed25519_public_key_pem=None,
+        ed25519_key_id=None,
+    )
+    store = EventStore(str(tmp_path / "agent.sqlite3"), device_id="dev_1", child_id="child_1")
+    store.save_policy(
+        {
+            "policy_id": "pol_1",
+            "version": 1,
+            "timezone": "Asia/Ho_Chi_Minh",
+            "weekday_quota_minutes": 120,
+            "weekend_quota_minutes": 180,
+            "weekly_schedule": [[True] * 48 for _ in range(7)],
+        }
+    )
+
+    terminated = []
+    controller = ProcessController(
+        protected_pids={1},
+        process_enumerator=lambda: [ProcessInfo(pid=777, name="game.exe")],
+        terminator=lambda pid: (terminated.append(pid) or True, None),
+    )
+    notifier = NotificationDispatcher()
+    dns_filter = DNSPolicyFilter()
+
+    class _ActiveSource:
+        def sample(self):
+            return ActivitySample("active", "game.exe", 0)
+
+    service = AgentService(
+        store=store,
+        activity_source=_ActiveSource(),
+        config=config,
+        http_client=client,
+        device_token_provider=lambda: "device-token-xyz",
+        process_controller=controller,
+        dns_filter=dns_filter,
+        notifier=notifier,
+    )
+
+    try:
+        now = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        await service.run_cycle(now=now, force_sync=True)
+
+        assert service.command_state.is_locked is True
+        assert "/commands/cmd_lock_1/ack" in called_endpoints
+        assert terminated == [777]
+        assert any("khóa" in title.lower() or "chặn" in title.lower() for title, _ in notifier.history)
+
+        snapshot = service.get_status_snapshot(now)
+        assert snapshot.is_locked is True
+        assert "Đang khóa" in snapshot.format_tooltip()
+    finally:
+        store.close()
+
+
+def test_windows_service_runner_and_dry_run_install():
+    started = threading.Event()
+
+    async def _dummy_loop(stop_event: asyncio.Event):
+        started.set()
+        await stop_event.wait()
+
+    runner = AgentServiceRunner(_dummy_loop)
+    thread = threading.Thread(target=runner.run_blocking)
+    thread.start()
+    assert started.wait(timeout=2.0)
+    runner.request_stop()
+    thread.join(timeout=2.0)
+    assert not thread.is_alive()
+
+    ok_in, msg_in = install_background_service(dry_run=True)
+    ok_un, msg_un = uninstall_background_service(dry_run=True)
+    assert ok_in and "OpenGuardKidsAgent" in msg_in
+    assert ok_un and "OpenGuardKidsAgent" in msg_un
+
+
+def test_tray_app_snapshot_and_callbacks():
+    requested = []
+    dispatcher = NotificationDispatcher()
+    snapshot = TrayStatusSnapshot(
+        paired=True,
+        online=True,
+        state="active",
+        used_minutes=30,
+        quota_minutes=90,
+        remaining_minutes=60,
+        policy_name="Weekday Policy",
+        dns_proxy_active=True,
+    )
+    tray = AgentTrayApp(
+        status_provider=lambda: snapshot,
+        on_request_extra_time=lambda val, rsn: requested.append(("extra", val, rsn)),
+        on_report_false_positive=lambda val, rsn: requested.append(("fp", val, rsn)),
+        dispatcher=dispatcher,
+    )
+
+    assert "Còn 60/90 phút" in snapshot.format_tooltip()
+    assert "DNS Proxy: Đang bật" in snapshot.format_summary()
+
+    tray._handle_extra_time()
+    tray._handle_false_positive()
+    assert len(requested) == 2
+    assert len(dispatcher.history) == 2

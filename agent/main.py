@@ -13,16 +13,24 @@ from agent.config import (
     load_device_id,
 )
 from agent.core.activity import WindowsActivitySource
+from agent.core.dns_proxy import DNSPolicyFilter, LocalDNSProxy
 from agent.core.http_client import HTTPClient
 from agent.core.logging import setup_logging, get_logger
+from agent.core.process_controller import ProcessController
 from agent.service.agent_service import AgentService, PolicySource
+from agent.service.backend_sync import submit_access_request
 from agent.service.pairing import (
     verify_pairing_code,
     check_pairing_status,
     clear_pairing,
 )
+from agent.service.windows_service import (
+    install_background_service,
+    uninstall_background_service,
+)
 from agent.storage.credentials import CredentialStorageError, load_device_token
 from agent.storage.event_store import EventStore, get_default_database_path
+from agent.tray.tray_app import AgentTrayApp, NotificationDispatcher
 
 logger = get_logger("main")
 
@@ -121,8 +129,13 @@ async def run_agent(
     poll_seconds: Optional[int] = None,
     policy_file: Optional[str] = None,
     db_path: Optional[str] = None,
+    enforce: bool = False,
+    enable_dns_proxy: bool = False,
+    dns_port: int = 53,
+    enable_tray: bool = False,
+    stop_event: Optional[asyncio.Event] = None,
 ) -> int:
-    """Run the TV1 Windows Agent monitoring, quota, and backend sync loop."""
+    """Run the TV1 Windows Agent monitoring, enforcement, DNS proxy, tray UI, and backend sync loop."""
     resolved_poll = _resolve_poll_seconds(poll_seconds)
     resolved_db = db_path or str(get_default_database_path())
     resolved_policy_file = policy_file if policy_file is not None else os.getenv("OPENGUARD_POLICY_FILE", "")
@@ -138,6 +151,10 @@ async def run_agent(
         agent_version=config.agent_version,
     )
     store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
+    dns_filter = DNSPolicyFilter()
+    process_controller = ProcessController(dry_run=not enforce)
+    notifier = NotificationDispatcher()
+
     service = AgentService(
         store=store,
         activity_source=WindowsActivitySource(),
@@ -147,19 +164,76 @@ async def run_agent(
         config=config,
         http_client=http_client,
         device_token_provider=_load_device_token_safe,
+        process_controller=process_controller,
+        dns_filter=dns_filter,
+        notifier=notifier,
     )
 
+    dns_proxy: Optional[LocalDNSProxy] = None
+    tray_app: Optional[AgentTrayApp] = None
+    loop = asyncio.get_running_loop()
+
+    def _schedule_access_request(request_type: str, requested_value: str, reason: str) -> None:
+        token = _load_device_token_safe()
+        if not token:
+            return
+        asyncio.run_coroutine_threadsafe(
+            submit_access_request(
+                http_client,
+                token,
+                child_id=child_id,
+                device_id=device_id,
+                request_type=request_type,
+                requested_value=requested_value,
+                reason=reason,
+            ),
+            loop,
+        )
+
     try:
+        if enable_dns_proxy and not once:
+            dns_proxy = LocalDNSProxy(
+                dns_filter,
+                listen_port=dns_port,
+                on_event=service.record_dns_event,
+            )
+            bound_port = await dns_proxy.start()
+            service.dns_proxy_active = True
+            print(f"[DNS Proxy] Listening on 127.0.0.1:{bound_port}")
+
+        if enable_tray and not once:
+            tray_app = AgentTrayApp(
+                status_provider=service.get_status_snapshot,
+                on_request_extra_time=lambda val, rsn: _schedule_access_request("extra_time", val, rsn),
+                on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
+                dispatcher=notifier,
+            )
+            tray_app.start()
+
         if once:
             sample = await service.run_cycle(force_sync=True)
             logger.info("Completed single agent cycle (state=%s, app=%s)", sample.state, sample.app_name)
             return 0
 
-        print(f"\n[Agent] Monitoring started (poll={resolved_poll}s, db={resolved_db})")
-        while True:
+        print(
+            f"\n[Agent] Monitoring started (poll={resolved_poll}s, enforce={enforce}, "
+            f"dns_proxy={service.dns_proxy_active}, db={resolved_db})"
+        )
+        while stop_event is None or not stop_event.is_set():
             await service.run_cycle()
-            await asyncio.sleep(resolved_poll)
+            if stop_event is not None:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=resolved_poll)
+                except asyncio.TimeoutError:
+                    continue
+            else:
+                await asyncio.sleep(resolved_poll)
+        return 0
     finally:
+        if tray_app is not None:
+            tray_app.stop()
+        if dns_proxy is not None:
+            dns_proxy.stop()
         store.close()
 
 
@@ -246,6 +320,37 @@ Examples:
         default=None,
         help="Optional path to local SQLite database file",
     )
+    parser.add_argument(
+        "--enforce",
+        action="store_true",
+        help="Enable active process termination for blocked apps/quota/lock (default: dry-run logging)",
+    )
+    parser.add_argument(
+        "--enable-dns-proxy",
+        action="store_true",
+        help="Start local UDP DNS proxy for web category filtering and SafeSearch",
+    )
+    parser.add_argument(
+        "--dns-port",
+        type=int,
+        default=53,
+        help="UDP port for local DNS proxy (default: 53)",
+    )
+    parser.add_argument(
+        "--tray",
+        action="store_true",
+        help="Enable Windows System Tray UI icon and notifications",
+    )
+    parser.add_argument(
+        "--install-service",
+        action="store_true",
+        help="Install Windows auto-start background service/task",
+    )
+    parser.add_argument(
+        "--uninstall-service",
+        action="store_true",
+        help="Uninstall Windows auto-start background service/task",
+    )
 
     return parser.parse_args()
 
@@ -269,6 +374,16 @@ async def main() -> int:
         print(f"Config directory: {get_config_path()}")
         return 0
 
+    # Service management commands
+    if args.install_service:
+        ok, msg = install_background_service()
+        print(msg)
+        return 0 if ok else 1
+    if args.uninstall_service:
+        ok, msg = uninstall_background_service()
+        print(msg)
+        return 0 if ok else 1
+
     # Default to status if no action specified
     if not (args.pair or args.status or args.clear or args.run or args.once):
         args.status = True
@@ -287,6 +402,10 @@ async def main() -> int:
             poll_seconds=args.poll_seconds,
             policy_file=args.policy_file,
             db_path=args.db_path,
+            enforce=args.enforce,
+            enable_dns_proxy=args.enable_dns_proxy,
+            dns_port=args.dns_port,
+            enable_tray=args.tray,
         )
 
     return 0

@@ -1,5 +1,6 @@
 """Core runtime service for TV1 Windows Agent: screen-time tracking, quota/schedule
-evaluation, SQLite offline cache/outbox, and Backend heartbeat + policy sync."""
+evaluation, process enforcement, DNS policy sync, SQLite offline cache/outbox,
+and Backend heartbeat + policy + event + command sync."""
 
 import json
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ import requests
 
 from agent.config import AgentConfig
 from agent.core.activity import ActivitySample
+from agent.core.dns_proxy import DNSPolicyFilter
 from agent.core.http_client import HTTPClient
 from agent.core.logging import get_logger
 from agent.core.policy import (
@@ -18,9 +20,16 @@ from agent.core.policy import (
     AgentPolicy,
     parse_policy,
 )
+from agent.core.process_controller import EnforcementAction, ProcessController
+from agent.service.backend_sync import (
+    CommandState,
+    acknowledge_command,
+    upload_pending_events,
+)
 from agent.service.heartbeat import HeartbeatResult, send_heartbeat
 from agent.service.policy_sync import PolicySyncResult, fetch_active_policy
 from agent.storage.event_store import EventStore
+from agent.tray.tray_app import NotificationDispatcher, TrayStatusSnapshot
 
 logger = get_logger("agent_service")
 
@@ -47,7 +56,7 @@ class PolicySource:
 
 
 class AgentService:
-    """Coordinates activity sampling, quota/schedule rules, local SQLite storage, and sync."""
+    """Coordinates activity sampling, quota/schedule rules, enforcement, SQLite storage, and sync."""
 
     def __init__(
         self,
@@ -62,6 +71,9 @@ class AgentService:
         http_client: Optional[HTTPClient] = None,
         device_token_provider: Optional[Callable[[], Optional[str]]] = None,
         heartbeat_interval_seconds: int = 60,
+        process_controller: Optional[ProcessController] = None,
+        dns_filter: Optional[DNSPolicyFilter] = None,
+        notifier: Optional[NotificationDispatcher] = None,
     ):
         self.store = store
         self.activity_source = activity_source
@@ -73,8 +85,16 @@ class AgentService:
         self.http_client = http_client
         self.device_token_provider = device_token_provider
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
+        self.process_controller = process_controller
+        self.dns_filter = dns_filter
+        self.notifier = notifier
 
+        self.command_state = CommandState()
+        self.backend_online: bool = False
+        self.dns_proxy_active: bool = False
         self.policy: Optional[AgentPolicy] = self._load_cached_policy()
+        self._apply_policy_to_dns_filter()
+
         self.previous_sample: Optional[ActivitySample] = None
         self.previous_at: Optional[datetime] = None
         self._fraction_key = None
@@ -83,10 +103,72 @@ class AgentService:
         self.last_sync_attempt: Optional[datetime] = None
         self.last_heartbeat_at: Optional[datetime] = None
         self.pending_commands: List[Dict[str, Any]] = []
+        self.last_enforcement_actions: List[EnforcementAction] = []
 
     def _load_cached_policy(self) -> Optional[AgentPolicy]:
         saved_policy = self.store.load_policy()
         return parse_policy(saved_policy) if saved_policy else None
+
+    def _apply_policy_to_dns_filter(self) -> None:
+        if self.dns_filter is not None and self.policy is not None:
+            self.dns_filter.update_from_policy(
+                blocked_web_categories=self.policy.blocked_web_categories,
+                safe_search_enabled=self.policy.safe_search_enabled,
+            )
+
+    def record_dns_event(
+        self,
+        event_type: str,
+        domain: str,
+        details: Optional[Dict[str, Any]] = None,
+        now: Optional[datetime] = None,
+    ) -> None:
+        """Record a domain-only DNS event from LocalDNSProxy into EventStore."""
+        timestamp = now or datetime.now(timezone.utc)
+        merged_details = dict(details or {})
+        if self.policy is not None:
+            merged_details.setdefault("policy_id", self.policy.policy_id)
+        self.store.log_event(
+            event_type,
+            timestamp,
+            subject=domain,
+            details=merged_details,
+        )
+        if event_type == "blocked_domain" and self.notifier is not None:
+            self.notifier.notify_domain_blocked(domain)
+
+    def get_status_snapshot(self, now: Optional[datetime] = None) -> TrayStatusSnapshot:
+        """Build a live status snapshot for Tray UI and CLI status views."""
+        now = now or datetime.now(timezone.utc)
+        paired = bool(self.device_token_provider and self.device_token_provider())
+        state = self.previous_sample.state if self.previous_sample else "active"
+        if self.policy is not None:
+            local_date = self.policy.local_date(now)
+            used_min = self.store.daily_usage_seconds(local_date) // 60
+            base_quota = self.policy.quota_for(now.astimezone(ZoneInfo(self.policy.timezone)))
+            quota_min = base_quota + self.command_state.effective_bonus_minutes(local_date)
+            remaining_min = max(0, quota_min - used_min)
+            policy_name = self.policy.name or self.policy.policy_id
+        else:
+            local_date = now.astimezone().date()
+            used_min = self.store.daily_usage_seconds(local_date) // 60
+            quota_min = 0
+            remaining_min = 0
+            policy_name = ""
+
+        return TrayStatusSnapshot(
+            paired=paired,
+            online=self.backend_online,
+            state=state,
+            used_minutes=used_min,
+            quota_minutes=quota_min,
+            remaining_minutes=remaining_min,
+            is_locked=self.command_state.is_locked,
+            lock_message=self.command_state.lock_message,
+            paused_until=self.command_state.paused_until if self.command_state.is_paused(now) else None,
+            policy_name=policy_name,
+            dns_proxy_active=self.dns_proxy_active,
+        )
 
     def refresh_policy(self, now: datetime, force: bool = False) -> None:
         if (
@@ -111,6 +193,7 @@ class AgentService:
                 else:
                     if updated_policy is not None:
                         self.policy = updated_policy
+                        self._apply_policy_to_dns_filter()
                         self.store.save_policy(
                             updated_policy.to_dict(),
                             now,
@@ -139,6 +222,7 @@ class AgentService:
 
         if updated_policy is not None:
             self.policy = updated_policy
+            self._apply_policy_to_dns_filter()
             self.store.save_policy(
                 updated_policy.to_dict(),
                 now,
@@ -197,7 +281,7 @@ class AgentService:
         *,
         force: bool = False,
     ) -> Optional[HeartbeatResult]:
-        """Send POST /api/heartbeat and fetch GET /api/agent/policy when updated."""
+        """Send POST /api/heartbeat, apply/ack commands, sync policy, and upload events."""
         if not self.config or not self.http_client or not self.device_token_provider:
             return None
 
@@ -221,11 +305,12 @@ class AgentService:
         )
         used_today_min = self.store.daily_usage_seconds(local_date) // 60
         current_version = self.policy.version if self.policy else 0
-        is_locked = (
+        workstation_locked = (
             self.previous_sample.state == "locked"
             if self.previous_sample is not None
-            else None
+            else False
         )
+        is_locked = self.command_state.is_locked or workstation_locked
 
         hb_result = await send_heartbeat(
             self.http_client,
@@ -233,10 +318,17 @@ class AgentService:
             policy_version=current_version,
             used_today_min=used_today_min,
             is_locked=is_locked,
+            lock_message=self.command_state.lock_message,
+            paused_until=(
+                self.command_state.paused_until
+                if self.command_state.is_paused(now)
+                else None
+            ),
             agent_version=self.config.agent_version,
         )
 
         if not hb_result.success:
+            self.backend_online = False
             self.store.log_event(
                 "heartbeat_failed",
                 now,
@@ -248,15 +340,10 @@ class AgentService:
             )
             return hb_result
 
+        self.backend_online = True
+
         if hb_result.commands:
-            self.pending_commands.extend(hb_result.commands)
-            for cmd in hb_result.commands:
-                self.store.log_event(
-                    "remote_command_received",
-                    now,
-                    subject=str(cmd.get("command", "unknown")),
-                    details={"command": cmd},
-                )
+            await self._process_backend_commands(hb_result.commands, now, local_date, device_token)
 
         needs_policy = (
             hb_result.policy_updated
@@ -266,7 +353,83 @@ class AgentService:
         if needs_policy:
             await self.sync_policy_from_backend(now, device_token=device_token)
 
+        await self.upload_events_to_backend(now, device_token=device_token)
         return hb_result
+
+    async def _process_backend_commands(
+        self,
+        commands: List[Dict[str, Any]],
+        now: datetime,
+        local_date: Any,
+        device_token: str,
+    ) -> None:
+        """Apply incoming remote commands and acknowledge them on POST /commands/{id}/ack."""
+        assert self.http_client is not None
+        policy_id = self.policy.policy_id if self.policy else None
+
+        for cmd in commands:
+            self.pending_commands.append(cmd)
+            applied_type = self.command_state.apply_command(cmd, now, local_date=local_date)
+            cmd_id = str(cmd.get("id") or "").strip()
+
+            if applied_type == "lock":
+                self.store.log_event(
+                    "locked",
+                    now,
+                    subject="remote_lock",
+                    details={"policy_id": policy_id, "command_id": cmd_id},
+                )
+                if self.notifier is not None:
+                    self.notifier.notify_device_locked(self.command_state.lock_message)
+            elif applied_type in ("bonus_15m", "pause_2h", "unlock"):
+                self.store.log_event(
+                    "override_granted",
+                    now,
+                    subject=applied_type,
+                    details={"policy_id": policy_id, "command_id": cmd_id},
+                )
+            else:
+                self.store.log_event(
+                    "remote_command_received",
+                    now,
+                    subject=str(cmd.get("command_type") or cmd.get("command") or "unknown"),
+                    details={"command": cmd},
+                )
+
+            if cmd_id:
+                await acknowledge_command(self.http_client, device_token, cmd_id)
+
+    async def upload_events_to_backend(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        device_token: Optional[str] = None,
+    ) -> int:
+        """Upload queued local events to TV2's POST /events endpoint."""
+        if not self.http_client:
+            return 0
+        token = device_token or (
+            self.device_token_provider() if self.device_token_provider else None
+        )
+        if not token:
+            return 0
+
+        pending = self.store.pending_events(limit=100)
+        if not pending:
+            return 0
+
+        now = now or datetime.now(timezone.utc)
+        policy_id = self.policy.policy_id if self.policy else None
+        upload_res = await upload_pending_events(
+            self.http_client,
+            token,
+            pending,
+            default_policy_id=policy_id,
+        )
+        mark_ids = upload_res.synced_ids + upload_res.skipped_local_ids
+        if mark_ids:
+            self.store.mark_events_synced(mark_ids, now)
+        return len(upload_res.synced_ids)
 
     async def sync_policy_from_backend(
         self,
@@ -299,6 +462,7 @@ class AgentService:
             return result
 
         self.policy = result.policy
+        self._apply_policy_to_dns_filter()
         self.store.save_policy(
             result.policy.to_dict(),
             now,
@@ -329,7 +493,7 @@ class AgentService:
         *,
         force_sync: bool = False,
     ) -> ActivitySample:
-        """Run one complete runtime cycle: backend sync (if paired) + local poll."""
+        """Run one complete runtime cycle: backend sync (if paired) + local poll + enforcement."""
         now = now or datetime.now(timezone.utc)
         await self.sync_with_backend(now, force=force_sync)
         return self.poll_once(now)
@@ -372,13 +536,16 @@ class AgentService:
         assert self.policy is not None
         local_date = self.policy.local_date(now)
         usage_seconds = self.store.daily_usage_seconds(local_date)
-        quota_seconds = (
-            self.policy.quota_for(now.astimezone(ZoneInfo(self.policy.timezone))) * 60
-        )
+        base_quota_min = self.policy.quota_for(now.astimezone(ZoneInfo(self.policy.timezone)))
+        bonus_min = self.command_state.effective_bonus_minutes(local_date)
+        quota_seconds = (base_quota_min + bonus_min) * 60
         remaining_seconds = quota_seconds - usage_seconds
         policy_id = self.policy.policy_id
+        paused = self.command_state.is_paused(now)
+        schedule_closed = not self.policy.is_allowed_at(now)
+        quota_exceeded_grace_elapsed = False
 
-        if sample.state == "active" and not self.policy.is_allowed_at(now):
+        if sample.state == "active" and schedule_closed and not paused:
             slot = now.astimezone(ZoneInfo(self.policy.timezone))
             slot_index = slot.hour * 2 + slot.minute // 30
             self.store.log_event(
@@ -396,7 +563,7 @@ class AgentService:
                 ),
             )
 
-        if quota_seconds > 0:
+        if quota_seconds > 0 and not paused:
             for warning_minutes in WARNINGS_MINUTES:
                 warning_seconds = warning_minutes * 60
                 if (
@@ -420,8 +587,10 @@ class AgentService:
                             f"[CẢNH BÁO] Còn khoảng {warning_minutes} phút "
                             "thời gian sử dụng hôm nay."
                         )
+                        if self.notifier is not None:
+                            self.notifier.notify_warning(warning_minutes)
 
-        if usage_seconds >= quota_seconds:
+        if usage_seconds >= quota_seconds and not paused:
             self.store.log_event(
                 "quota_reached",
                 now,
@@ -440,7 +609,10 @@ class AgentService:
             )
             if grace_started:
                 print("[CẢNH BÁO] Đã sử dụng hết quota ngày.")
+                if self.notifier is not None:
+                    self.notifier.notify_quota_reached()
             if grace_elapsed >= GRACE_PERIOD_SECONDS:
+                quota_exceeded_grace_elapsed = True
                 enforced = self.store.log_event(
                     "grace_period_elapsed",
                     now,
@@ -456,6 +628,34 @@ class AgentService:
                         "[CẢNH BÁO] Đã hết thời gian ân hạn. "
                         "Agent ghi nhận trạng thái vượt giới hạn."
                     )
+
+        if self.process_controller is not None:
+            usage_by_app = self.store.daily_usage_by_app(local_date)
+            target_names = {sample.app_name} if sample.app_name else set()
+            actions = self.process_controller.enforce(
+                self.policy,
+                usage_by_app_seconds=usage_by_app,
+                device_locked=self.command_state.is_locked,
+                schedule_closed=schedule_closed,
+                quota_exceeded=quota_exceeded_grace_elapsed,
+                paused=paused,
+                target_process_names=target_names,
+            )
+            self.last_enforcement_actions = actions
+            for action in actions:
+                self.store.log_event(
+                    "blocked_app",
+                    now,
+                    subject=action.process_name,
+                    details={
+                        "policy_id": action.policy_id,
+                        "pid": action.pid,
+                        "reason": action.reason,
+                        "terminated": action.terminated,
+                    },
+                )
+                if self.notifier is not None:
+                    self.notifier.notify_app_blocked(action.process_name, action.reason)
 
     def _sync_pending_events(self, now: datetime) -> None:
         if not self.backend_url:
