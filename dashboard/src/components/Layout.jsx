@@ -13,12 +13,14 @@ import {
   Plus,
   Shield,
   Sliders,
+  Users,
   X,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Tổng quan & Khẩn cấp', icon: Home },
+  { id: 'children', label: 'Trẻ & Thiết bị', icon: Users },
   { id: 'schedule', label: 'Thời gian & Lịch 7×48', icon: Clock },
   { id: 'filtering', label: 'Ứng dụng & Lọc Web', icon: Sliders },
   { id: 'reports', label: 'Báo cáo & Kiểm toán', icon: BarChart3 },
@@ -36,13 +38,15 @@ export default function Layout({
   onGoLanding,
   onLogout,
   onStateChange,
+  pairingModal,
+  onOpenPairingModal,
+  onClosePairingModal,
   children,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [pairingModalOpen, setPairingModalOpen] = useState(false);
 
   // Pairing Modal state
-  const [pairChildId, setPairChildId] = useState(activeChild.id);
+  const [pairChildId, setPairChildId] = useState(activeChild?.id || '');
   const [pairDeviceName, setPairDeviceName] = useState('');
   const [generatedCode, setGeneratedCode] = useState(null);
   const [countdownSec, setCountdownSec] = useState(0);
@@ -52,8 +56,11 @@ export default function Layout({
   const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
-    setPairChildId(activeChild.id);
-  }, [activeChild.id]);
+    if (pairingModal?.open) {
+      setPairChildId(pairingModal.childId || activeChild?.id || state.children[0]?.id || '');
+      setPairingFeedback(null);
+    }
+  }, [pairingModal?.open, pairingModal?.childId, activeChild?.id, state.children]);
 
   useEffect(() => {
     if (!generatedCode || countdownSec <= 0) return undefined;
@@ -64,7 +71,9 @@ export default function Layout({
   }, [generatedCode, countdownSec]);
 
   const totalDevices = state.children.reduce((sum, c) => sum + c.devices.length, 0);
-  const pendingCount = activeChild.requests.filter((r) => r.status === 'pending').length;
+  const pendingCount = activeChild
+    ? activeChild.requests.filter((r) => r.status === 'pending').length
+    : 0;
 
   const formatCountdown = (sec) => {
     if (sec <= 0) return 'Hết hạn';
@@ -125,7 +134,7 @@ export default function Layout({
 
   const handleContextSelectChange = (e) => {
     const [cid, did] = e.target.value.split('::');
-    onSelectContext(cid, did);
+    onSelectContext(cid, did === 'none' ? null : did);
   };
 
   return (
@@ -279,16 +288,31 @@ export default function Layout({
                 <Laptop className="w-4 h-4 text-slate-400 hidden sm:block shrink-0" />
                 <select
                   aria-label="Chọn hồ sơ trẻ và thiết bị"
-                  value={`${activeChild.id}::${activeDevice.id}`}
+                  value={
+                    activeChild
+                      ? `${activeChild.id}::${activeDevice?.id || 'none'}`
+                      : ''
+                  }
+                  disabled={state.children.length === 0}
                   onChange={handleContextSelectChange}
-                  className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+                  className="w-full bg-slate-50 hover:bg-slate-100 disabled:opacity-60 border border-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
                 >
-                  {state.children.map((child) =>
-                    child.devices.map((dev) => (
-                      <option key={`${child.id}::${dev.id}`} value={`${child.id}::${dev.id}`}>
-                        {child.name} ({child.age}t) — {dev.name} {dev.online ? '(Online)' : '(Offline)'}
-                      </option>
-                    ))
+                  {state.children.length === 0 ? (
+                    <option value="">Chưa có hồ sơ trẻ</option>
+                  ) : (
+                    state.children.map((child) =>
+                      child.devices.length === 0 ? (
+                        <option key={`${child.id}::none`} value={`${child.id}::none`}>
+                          {child.name} ({child.age}t) — Chưa ghép thiết bị
+                        </option>
+                      ) : (
+                        child.devices.map((dev) => (
+                          <option key={`${child.id}::${dev.id}`} value={`${child.id}::${dev.id}`}>
+                            {child.name} ({child.age}t) — {dev.name} {dev.online ? '(Online)' : '(Offline)'}
+                          </option>
+                        ))
+                      )
+                    )
                   )}
                 </select>
               </div>
@@ -297,11 +321,9 @@ export default function Layout({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setPairingFeedback(null);
-                  setPairingModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm transition-colors"
+                disabled={state.children.length === 0}
+                onClick={() => onOpenPairingModal(activeChild?.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 shadow-sm transition-colors"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">Ghép thiết bị mới</span>
@@ -310,8 +332,9 @@ export default function Layout({
 
               <button
                 type="button"
+                disabled={!activeChild}
                 onClick={onOpenChildView}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 shadow-sm transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50 shadow-sm transition-colors"
                 title="Chuyển nhanh sang màn hình minh bạch của trẻ"
               >
                 <Eye className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -349,7 +372,7 @@ export default function Layout({
       </div>
 
       {/* Pairing Modal (8-char code with 10-min countdown) */}
-      {pairingModalOpen && (
+      {pairingModal?.open && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm"
           role="dialog"
@@ -368,7 +391,7 @@ export default function Layout({
               </div>
               <button
                 type="button"
-                onClick={() => setPairingModalOpen(false)}
+                onClick={onClosePairingModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
                 aria-label="Đóng hộp thoại"
               >

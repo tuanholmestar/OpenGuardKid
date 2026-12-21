@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, UserPlus } from 'lucide-react';
 import ChildView from './components/ChildView';
 import Layout from './components/Layout';
+import ChildrenAndDevices from './pages/ChildrenAndDevices';
 import Filtering from './pages/Filtering';
 import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
@@ -14,6 +15,7 @@ import { apiClient, DEMO_CREDENTIALS } from './services/apiClient';
 export default function App() {
   const [authSession, setAuthSession] = useState(null);
   const [authView, setAuthView] = useState('landing'); // 'landing' | 'login' | 'register' | 'dashboard'
+  const [loginNotice, setLoginNotice] = useState('');
   const [state, setState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -22,6 +24,7 @@ export default function App() {
   const [isChildView, setIsChildView] = useState(false);
   const [activeChildId, setActiveChildId] = useState(null);
   const [activeDeviceId, setActiveDeviceId] = useState(null);
+  const [pairingModal, setPairingModal] = useState({ open: false, childId: null });
 
   const applyDashboardState = (data) => {
     setState(data);
@@ -33,10 +36,24 @@ export default function App() {
       setActiveDeviceId((prev) =>
         nextChild.devices.some((d) => d.id === prev)
           ? prev
-          : nextChild.devices[0].id
+          : nextChild.devices[0]?.id || null
       );
+    } else {
+      setActiveChildId(null);
+      setActiveDeviceId(null);
     }
   };
+
+  useEffect(() => {
+    apiClient.setUnauthorizedHandler(() => {
+      setAuthSession(null);
+      setState(null);
+      setIsChildView(false);
+      setLoginNotice('Phiên đăng nhập đã hết hạn (12 giờ). Vui lòng đăng nhập lại.');
+      setAuthView('login');
+    });
+    return () => apiClient.setUnauthorizedHandler(null);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -46,7 +63,7 @@ export default function App() {
         if (!mounted) return;
         if (session) {
           setAuthSession(session);
-          const data = await apiClient.getDashboardState();
+          const data = await apiClient.getDashboardState(session);
           if (!mounted) return;
           applyDashboardState(data);
           setAuthView('dashboard');
@@ -67,11 +84,12 @@ export default function App() {
   }, []);
 
   const handleAuthSuccess = async (res) => {
+    setLoginNotice('');
     setAuthSession(res.user);
-    if (res.state) {
+    if (res.state && Array.isArray(res.state.children)) {
       applyDashboardState(res.state);
     } else {
-      const data = await apiClient.getDashboardState();
+      const data = await apiClient.getDashboardState(res.user);
       applyDashboardState(data);
     }
     setActiveTab('overview');
@@ -141,6 +159,7 @@ export default function App() {
   if (authView === 'login') {
     return (
       <LoginPage
+        notice={loginNotice}
         onGoLanding={() => setAuthView('landing')}
         onGoRegister={() => setAuthView('register')}
         onLoginSuccess={handleAuthSuccess}
@@ -173,23 +192,33 @@ export default function App() {
   }
 
   const activeChild =
-    state.children.find((c) => c.id === activeChildId) || state.children[0];
-  const activeDevice =
-    activeChild.devices.find((d) => d.id === activeDeviceId) || activeChild.devices[0];
+    state.children.find((c) => c.id === activeChildId) || state.children[0] || null;
+  const activeDevice = activeChild
+    ? activeChild.devices.find((d) => d.id === activeDeviceId) || activeChild.devices[0] || null
+    : null;
 
   const handleSelectContext = (childId, deviceId) => {
     setActiveChildId(childId);
-    setActiveDeviceId(deviceId);
+    if (deviceId !== undefined) {
+      setActiveDeviceId(deviceId);
+    } else {
+      const found = state.children.find((c) => c.id === childId);
+      setActiveDeviceId(found?.devices[0]?.id || null);
+    }
   };
 
-  if (isChildView) {
+  const openPairingModal = (childId = null) => {
+    setPairingModal({ open: true, childId: childId || activeChild?.id || null });
+  };
+
+  if (isChildView && activeChild) {
     return (
       <ChildView
         activeChild={activeChild}
         activeDevice={activeDevice}
         auditLogs={state.auditLogs}
         onBackToParent={() => setIsChildView(false)}
-        onStateChange={setState}
+        onStateChange={applyDashboardState}
       />
     );
   }
@@ -206,36 +235,76 @@ export default function App() {
       onOpenChildView={() => setIsChildView(true)}
       onGoLanding={() => setAuthView('landing')}
       onLogout={handleLogout}
-      onStateChange={setState}
+      onStateChange={applyDashboardState}
+      pairingModal={pairingModal}
+      onOpenPairingModal={openPairingModal}
+      onClosePairingModal={() => setPairingModal((prev) => ({ ...prev, open: false }))}
     >
-      {activeTab === 'overview' && (
+      {activeTab === 'children' || !activeChild ? (
+        activeTab !== 'children' && !activeChild ? (
+          <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+              <UserPlus className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Chưa có hồ sơ trẻ nào trong gia đình
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md mx-auto">
+                Hãy tạo hồ sơ trẻ đầu tiên để bắt đầu thiết lập hạn mức, lịch tuần 7×48 và ghép nối thiết bị Windows.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('children')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+            >
+              <UserPlus className="w-4 h-4" />
+              Đi tới Quản lý Trẻ &amp; Thiết bị
+            </button>
+          </div>
+        ) : (
+          <ChildrenAndDevices
+            state={state}
+            activeChild={activeChild}
+            activeDevice={activeDevice}
+            onSelectContext={handleSelectContext}
+            onNavigateTab={setActiveTab}
+            onOpenPairingModal={openPairingModal}
+            onStateChange={applyDashboardState}
+          />
+        )
+      ) : null}
+
+      {activeTab === 'overview' && activeChild && (
         <Overview
           activeChild={activeChild}
           activeDevice={activeDevice}
-          onStateChange={setState}
+          onOpenPairingModal={openPairingModal}
+          onStateChange={applyDashboardState}
         />
       )}
-      {activeTab === 'schedule' && (
+      {activeTab === 'schedule' && activeChild && (
         <Schedule
           activeChild={activeChild}
           activeDevice={activeDevice}
-          onStateChange={setState}
+          onStateChange={applyDashboardState}
         />
       )}
-      {activeTab === 'filtering' && (
+      {activeTab === 'filtering' && activeChild && (
         <Filtering
           activeChild={activeChild}
           activeDevice={activeDevice}
           nt6Allowlist={state.nt6Allowlist}
-          onStateChange={setState}
+          onStateChange={applyDashboardState}
         />
       )}
-      {activeTab === 'reports' && (
+      {activeTab === 'reports' && activeChild && (
         <ReportsAndAudit
           activeChild={activeChild}
           activeDevice={activeDevice}
           auditLogs={state.auditLogs}
-          onStateChange={setState}
+          onStateChange={applyDashboardState}
         />
       )}
     </Layout>
