@@ -22,7 +22,10 @@ const proxyConfig = Object.fromEntries(
     prefix,
     {
       target: BACKEND_TARGET,
-      changeOrigin: true,
+      // changeOrigin=false preserves the dashboard origin (localhost/127.0.0.1:5173)
+      // instead of rewriting Host/Origin to the backend target (127.0.0.1:8000),
+      // which would be rejected by backend ALLOWED_ORIGINS and return HTTP 403.
+      changeOrigin: false,
     },
   ])
 );

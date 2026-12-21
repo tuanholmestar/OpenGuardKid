@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { INITIAL_MOCK_STATE } from '../src/mocks/mockData.js';
 import { apiClient, ApiError, DEMO_CREDENTIALS } from '../src/services/apiClient.js';
 
+// BUG-03 regression: the Vite dev-server proxy must not rewrite the request
+// Host/Origin toward the backend target (http://127.0.0.1:8000). If it did,
+// ALLOWED_ORIGINS (which contains the dashboard origins on :5173 only) would
+// reject the request with HTTP 403 "Invalid origin". changeOrigin=false
+// preserves the dashboard origin so the backend accepts it.
+test('BUG-03: Vite proxy uses changeOrigin=false (does not rewrite Origin to backend target)', async () => {
+  const viteConfig = (await import('../vite.config.js')).default;
+  assert.ok(viteConfig.server && viteConfig.server.proxy, 'proxy config must be present');
+  for (const [prefix, cfg] of Object.entries(viteConfig.server.proxy)) {
+    assert.ok(
+      cfg.changeOrigin === false,
+      `proxy prefix ${prefix} must use changeOrigin=false (got ${cfg.changeOrigin})`
+    );
+    assert.equal(cfg.target, 'http://127.0.0.1:8000');
+  }
+});
+
 const ALLOWED_EVENT_TYPES = new Set([
   'app_start',
   'app_stop',
