@@ -217,17 +217,15 @@ export default function LandingPage({
                       <span>Đăng nhập</span>
                     </button>
 
-                    {apiClient.isMockMode && (
-                      <button
-                        type="button"
-                        disabled={demoLoading}
-                        onClick={handleQuickDemo}
-                        className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-sm font-semibold transition-colors"
-                      >
-                        <Eye className="w-4 h-4" />
-                        <span>{demoLoading ? 'Đang vào Demo...' : 'Dùng thử nhanh (Demo)'}</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={demoLoading}
+                      onClick={handleQuickDemo}
+                      className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-sm font-semibold transition-colors"
+                    >
+                      <Eye className="w-4 h-4" />
+                      <span>{demoLoading ? 'Đang vào Demo...' : 'Dùng thử nhanh (Demo)'}</span>
+                    </button>
                   </>
                 )}
               </div>

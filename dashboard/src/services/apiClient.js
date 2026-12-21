@@ -571,7 +571,7 @@ function triggerDownload(blob, filename) {
 // Auth & Session Helpers (Mock Mode)
 // ---------------------------------------------------------------------------
 export const DEMO_CREDENTIALS = {
-  email: 'parent@openguardkid.local',
+  email: 'parent@openguardkid.com',
   password: 'OGK@PhuHuynh2026',
 };
 

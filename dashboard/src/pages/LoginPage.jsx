@@ -95,24 +95,24 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
           </div>
         )}
 
-        {apiClient.isMockMode && (
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-indigo-950">Tài khoản Demo (Mock Mode)</span>
-              <button
-                type="button"
-                onClick={handleFillDemo}
-                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-colors"
-              >
-                Điền nhanh
-              </button>
-            </div>
-            <div className="text-indigo-900 font-mono space-y-0.5">
-              <div>Email: {DEMO_CREDENTIALS.email}</div>
-              <div>Mật khẩu: {DEMO_CREDENTIALS.password}</div>
-            </div>
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-indigo-950">
+              {apiClient.isMockMode ? 'Tài khoản Demo (Mock Mode)' : 'Tài khoản Demo (Local Server)'}
+            </span>
+            <button
+              type="button"
+              onClick={handleFillDemo}
+              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-colors"
+            >
+              Điền nhanh
+            </button>
           </div>
-        )}
+          <div className="text-indigo-900 font-mono space-y-0.5">
+            <div>Email: {DEMO_CREDENTIALS.email}</div>
+            <div>Mật khẩu: {DEMO_CREDENTIALS.password}</div>
+          </div>
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
