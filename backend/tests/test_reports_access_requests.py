@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 from datetime import datetime, timezone, timedelta
+from unittest.mock import patch
 
 from backend.app.models import Parent, Child, Device, Event, Policy, AccessRequest
 from backend.app.services.auth import _hash_token
@@ -10,6 +11,16 @@ from backend.app.services.auth import _hash_token
 ALLOWED_ORIGIN = "http://localhost:5173"
 REGISTER_EMAIL = "reports-parent@example.com"
 REGISTER_PASSWORD = "ReportsPass123"
+
+
+class _FixedDateTime(datetime):
+    """datetime subclass with overridable now() for deterministic weekday/weekend tests."""
+
+    _fixed_now = None
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls._fixed_now
 
 
 def _register_and_login(client: TestClient) -> dict:
@@ -126,6 +137,104 @@ class TestReports:
         data = response.json()
         assert "used_today_min" in data
         assert "limit_min" in data
+
+    def test_quota_usage_active_policy_weekday(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(Event(
+            ts=datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc),
+            device_id=device.id, child_id=child.id,
+            type="app_start", subject="App", duration_sec=1200, policy_id=policy.id,
+        ))
+        db_session.commit()
+
+        _FixedDateTime._fixed_now = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+        try:
+            with patch('backend.app.api.reports.datetime', _FixedDateTime):
+                response = client.get(f"/reports/quota-usage?child_id={child.id}", headers=headers)
+        finally:
+            _FixedDateTime._fixed_now = None
+        assert response.status_code == 200
+        data = response.json()
+        assert data["limit_min"] == policy.weekday_limit_min
+        assert data["policy_version"] == policy.version
+
+    def test_quota_usage_no_policy_weekday(self, client, db_session):
+        headers = _register_and_login(client)
+        parent = db_session.query(Parent).filter(Parent.email == REGISTER_EMAIL).first()
+        child = Child(id="quota-np-child", parent_id=parent.id, name="Quota No Policy Child", age=8)
+        db_session.add(child)
+        device = Device(id="quota-np-dev", child_id=child.id, name="Quota NP Device",
+                        device_token_hash=_hash_token("quota-np-token"), is_active=True)
+        db_session.add(device)
+        db_session.commit()
+        db_session.refresh(child)
+        db_session.refresh(device)
+
+        # Tạo policy không active để thỏa mãn FK trên events.policy_id,
+        # nhưng quota_usage query is_active=True nên policy vẫn là None.
+        dummy_policy = Policy(
+            id="quota-np-dummy-pol", child_id=child.id, name="Dummy",
+            version=1, is_active=False,
+            weekday_limit_min=90, weekend_limit_min=150,
+        )
+        db_session.add(dummy_policy)
+
+        db_session.add(Event(
+            ts=datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc),
+            device_id=device.id, child_id=child.id,
+            type="app_start", subject="App", duration_sec=1200,
+            policy_id="quota-np-dummy-pol",
+        ))
+        db_session.commit()
+
+        _FixedDateTime._fixed_now = datetime(2026, 12, 21, 10, 0, 0, tzinfo=timezone.utc)
+        try:
+            with patch('backend.app.api.reports.datetime', _FixedDateTime):
+                response = client.get(f"/reports/quota-usage?child_id={child.id}", headers=headers)
+        finally:
+            _FixedDateTime._fixed_now = None
+        assert response.status_code == 200
+        data = response.json()
+        assert data["limit_min"] == 0
+        assert data["policy_version"] == 0
+
+    def test_quota_usage_no_policy_weekend(self, client, db_session):
+        headers = _register_and_login(client)
+        parent = db_session.query(Parent).filter(Parent.email == REGISTER_EMAIL).first()
+        child = Child(id="quota-np-weekend-child", parent_id=parent.id, name="Quota Weekend Child", age=8)
+        db_session.add(child)
+        device = Device(id="quota-np-weekend-dev", child_id=child.id, name="Quota Weekend Device",
+                        device_token_hash=_hash_token("quota-np-weekend-token"), is_active=True)
+        db_session.add(device)
+        db_session.commit()
+        db_session.refresh(child)
+        db_session.refresh(device)
+
+        dummy_policy = Policy(
+            id="quota-np-weekend-dummy-pol", child_id=child.id, name="Dummy",
+            version=1, is_active=False,
+            weekday_limit_min=90, weekend_limit_min=150,
+        )
+        db_session.add(dummy_policy)
+
+        db_session.add(Event(
+            ts=datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc),
+            device_id=device.id, child_id=child.id,
+            type="app_start", subject="App", duration_sec=1200,
+            policy_id="quota-np-weekend-dummy-pol",
+        ))
+        db_session.commit()
+
+        _FixedDateTime._fixed_now = datetime(2026, 12, 26, 10, 0, 0, tzinfo=timezone.utc)
+        try:
+            with patch('backend.app.api.reports.datetime', _FixedDateTime):
+                response = client.get(f"/reports/quota-usage?child_id={child.id}", headers=headers)
+        finally:
+            _FixedDateTime._fixed_now = None
+        assert response.status_code == 200
+        data = response.json()
+        assert data["limit_min"] == 0
+        assert data["policy_version"] == 0
 
     def test_child_activity(self, client, db_session):
         headers, child, device, policy = _setup(db_session, client)

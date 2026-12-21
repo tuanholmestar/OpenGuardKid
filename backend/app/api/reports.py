@@ -270,7 +270,10 @@ def quota_usage(
         )
     ).scalar() or 0
 
-    limit_min = policy.weekday_limit_min if weekday < 5 else policy.weekend_limit_min if policy else 0
+    if policy:
+        limit_min = policy.weekday_limit_min if weekday < 5 else policy.weekend_limit_min
+    else:
+        limit_min = 0
     limit_sec = limit_min * 60
 
     return {
