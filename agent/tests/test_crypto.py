@@ -328,3 +328,44 @@ class TestPolicyVerifier:
                 signature_algorithm="Unknown",
                 key_id="key-v1",
             )
+
+    @pytest.mark.parametrize(
+        "tampered_field,tampered_value",
+        [
+            ("child_id", "child-999"),
+            ("version", 99),
+        ],
+    )
+    def test_tampering_child_id_or_version_invalidates_ed25519_signature(
+        self,
+        public_key_pem,
+        policy_data,
+        key_pair,
+        tampered_field,
+        tampered_value,
+    ):
+        """Confirm child_id and version are bound inside the signed canonical payload:
+        even if an attacker recomputes SHA-256 checksum for tampered child_id/version,
+        Ed25519 signature verification must reject it.
+        """
+        private_key, public_key = key_pair
+        original_canonical = canonicalize_policy_for_verification(policy_data)
+        signature = private_key.sign(original_canonical.encode("utf-8"))
+        signature_b64 = base64.b64encode(signature).decode("utf-8")
+
+        tampered = dict(policy_data)
+        tampered[tampered_field] = tampered_value
+        tampered_canonical = canonicalize_policy_for_verification(tampered)
+        assert tampered_canonical != original_canonical
+        assert verify_ed25519_signature(public_key, signature_b64, tampered_canonical) is False
+
+        recomputed_checksum = hashlib.sha256(tampered_canonical.encode("utf-8")).hexdigest()
+        verifier = PolicyVerifier(public_key_pem, expected_key_id="key-v1")
+        with pytest.raises(CryptoError, match="Ed25519 signature verification failed"):
+            verifier.verify_policy(
+                policy_data=tampered,
+                checksum=recomputed_checksum,
+                signature=signature_b64,
+                signature_algorithm="Ed25519",
+                key_id="key-v1",
+            )

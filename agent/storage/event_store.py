@@ -214,6 +214,12 @@ class EventStore:
         ).fetchone()
         return json.loads(row["policy_json"]) if row else None
 
+    def load_policy_version(self) -> Optional[int]:
+        row = self.connection.execute(
+            "SELECT policy_version FROM active_policy WHERE singleton_id = 1"
+        ).fetchone()
+        return int(row["policy_version"]) if row and row["policy_version"] is not None else None
+
     def load_policy_record(self) -> Optional[Dict[str, Any]]:
         row = self.connection.execute(
             """

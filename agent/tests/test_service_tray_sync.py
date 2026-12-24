@@ -273,6 +273,80 @@ def test_windows_service_runner_and_dry_run_install():
     assert ok_un and "OpenGuardKidsAgent" in msg_un
 
 
+def test_harden_acl_powershell_script_ast_and_dry_run(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "harden-acl.ps1"
+    assert script_path.exists()
+
+    if os.name != "nt" or shutil.which("powershell.exe") is None:
+        pytest.skip("Windows PowerShell required to validate harden-acl.ps1 AST and DryRun")
+
+    # 1. Verify zero PowerShell AST parse errors
+    ast_cmd = (
+        "$t=$null; $e=$null; "
+        f"[System.Management.Automation.Language.Parser]::ParseFile('{script_path}', [ref]$t, [ref]$e) | Out-Null; "
+        "if ($e.Count -gt 0) { $e | ForEach-Object { Write-Error $_ }; exit 1 }"
+    )
+    ast_res = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ast_cmd],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ast_res.returncode == 0, ast_res.stderr
+
+    # 2. Verify -DryRun restricts write to SYSTEM (*S-1-5-18) & Administrators (*S-1-5-32-544)
+    #    and Read-only RX to Users (*S-1-5-32-545)
+    custom_data_dir = str(tmp_path / "agent_data")
+    dry_res = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_path),
+            "-DryRun",
+            "-DataDir",
+            custom_data_dir,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_res.returncode == 0, dry_res.stderr
+    assert "/inheritance:r" in dry_res.stdout
+    assert "*S-1-5-18:(OI)(CI)F" in dry_res.stdout
+    assert "*S-1-5-32-544:(OI)(CI)F" in dry_res.stdout
+    assert "*S-1-5-32-545:(OI)(CI)RX" in dry_res.stdout
+
+    # 3. Verify -Revert -DryRun restores inheritance and resets child ACLs
+    rev_res = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_path),
+            "-Revert",
+            "-DryRun",
+            "-DataDir",
+            custom_data_dir,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rev_res.returncode == 0, rev_res.stderr
+    assert "/inheritance:e" in rev_res.stdout
+    assert "/reset" in rev_res.stdout
+
+
 def test_tray_app_snapshot_and_callbacks():
     requested = []
     dispatcher = NotificationDispatcher()

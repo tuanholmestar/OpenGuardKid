@@ -8,6 +8,8 @@ from agent.core.crypto import (
     CryptoError,
     PolicyVerifier,
     canonicalize_policy_for_verification,
+    constant_time_compare,
+    sha256_checksum,
     verify_checksum,
 )
 from agent.core.http_client import (
@@ -63,6 +65,7 @@ class PolicySyncResult:
     policy_version: int = 0
     integrity: Dict[str, Any] = field(default_factory=dict)
     signature_verified: bool = False
+    raw_policy: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     status_code: Optional[int] = None
 
@@ -73,9 +76,10 @@ def verify_and_parse_agent_policy(
     *,
     default_timezone: Optional[str] = None,
     current_policy_version: Optional[int] = None,
+    current_policy_checksum: Optional[str] = None,
     expected_child_id: Optional[str] = None,
 ) -> PolicySyncResult:
-    """Verify checksum/signature, anti-replay version, and child binding of /api/agent/policy."""
+    """Verify checksum/signature, anti-replay/equivocation, and child binding of /api/agent/policy."""
     if not isinstance(response_data, dict) or not isinstance(response_data.get("policy"), dict):
         return PolicySyncResult(
             success=False,
@@ -152,6 +156,8 @@ def verify_and_parse_agent_policy(
             return PolicySyncResult(success=False, error=msg)
 
     effective_version = parsed.version if body_version_raw is not None else policy_version
+    canonical_payload = canonicalize_policy_for_verification(policy_data)
+    computed_checksum = sha256_checksum(canonical_payload)
 
     # Anti-replay protection: reject validly-signed older policy versions.
     if current_policy_version is not None and effective_version < int(current_policy_version):
@@ -161,6 +167,23 @@ def verify_and_parse_agent_policy(
         )
         logger.error(msg)
         return PolicySyncResult(success=False, error=msg)
+
+    # Anti-equivocation protection: reject different policy content within the same version.
+    if (
+        current_policy_version is not None
+        and effective_version == int(current_policy_version)
+        and current_policy_checksum
+    ):
+        if not constant_time_compare(
+            computed_checksum.strip().lower(),
+            str(current_policy_checksum).strip().lower(),
+        ):
+            msg = (
+                f"Policy equivocation rejected: incoming version {effective_version} matches "
+                f"current active version {int(current_policy_version)} but checksum differs"
+            )
+            logger.error(msg)
+            return PolicySyncResult(success=False, error=msg)
 
     # Cross-child policy binding: reject policy belonging to another child.
     resolved_expected_child = (expected_child_id or config.child_id or "").strip() or None
@@ -175,7 +198,7 @@ def verify_and_parse_agent_policy(
 
     integrity = {
         "policy_version": effective_version,
-        "checksum": checksum,
+        "checksum": computed_checksum,
         "signature": signature,
         "signature_algorithm": signature_algorithm,
         "key_id": key_id,
@@ -187,6 +210,7 @@ def verify_and_parse_agent_policy(
         policy_version=effective_version,
         integrity=integrity,
         signature_verified=signature_verified,
+        raw_policy=dict(policy_data),
     )
 
 
@@ -197,6 +221,7 @@ async def fetch_active_policy(
     *,
     default_timezone: Optional[str] = None,
     current_policy_version: Optional[int] = None,
+    current_policy_checksum: Optional[str] = None,
     expected_child_id: Optional[str] = None,
 ) -> PolicySyncResult:
     """Download active policy from GET /api/agent/policy and verify its integrity."""
@@ -231,5 +256,6 @@ async def fetch_active_policy(
         config,
         default_timezone=default_timezone,
         current_policy_version=current_policy_version,
+        current_policy_checksum=current_policy_checksum,
         expected_child_id=expected_child_id,
     )

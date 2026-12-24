@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from agent.config import AgentConfig, load_child_id
+from agent.config import ENV_PRODUCTION, AgentConfig, load_child_id
 from agent.core.activity import ActivitySample
 from agent.core.dns_proxy import DNSPolicyFilter, flush_dns_cache
 from agent.core.http_client import HTTPClient
@@ -28,7 +28,11 @@ from agent.service.backend_sync import (
     upload_pending_events,
 )
 from agent.service.heartbeat import HeartbeatResult, send_heartbeat
-from agent.service.policy_sync import PolicySyncResult, fetch_active_policy
+from agent.service.policy_sync import (
+    PolicySyncResult,
+    fetch_active_policy,
+    verify_and_parse_agent_policy,
+)
 from agent.storage.event_store import EventStore
 from agent.tray.tray_app import NotificationDispatcher, TrayStatusSnapshot
 
@@ -96,6 +100,7 @@ class AgentService:
         self.command_state = CommandState()
         self.backend_online: bool = False
         self.dns_proxy_active: bool = False
+        self._active_policy_checksum: Optional[str] = None
         self.policy: Optional[AgentPolicy] = self._load_cached_policy()
         self._apply_policy_to_dns_filter()
 
@@ -112,17 +117,125 @@ class AgentService:
         self.last_access_status_check: Optional[datetime] = None
         self._access_request_states: Dict[str, str] = {}
 
+    @staticmethod
+    def _coerce_cached_policy_for_verification(saved_policy: Dict[str, Any]) -> Dict[str, Any]:
+        """Ensure legacy `AgentPolicy.to_dict()` caches map cleanly to canonical verification keys."""
+        if "weekday_limit_min" in saved_policy or "schedule_matrix" in saved_policy:
+            return saved_policy
+        if "weekday_quota_minutes" not in saved_policy and "weekly_schedule" not in saved_policy:
+            return saved_policy
+        normalized = dict(saved_policy)
+        normalized.setdefault("weekday_limit_min", saved_policy.get("weekday_quota_minutes"))
+        normalized.setdefault("weekend_limit_min", saved_policy.get("weekend_quota_minutes"))
+        raw_weekly = saved_policy.get("weekly_schedule")
+        if isinstance(raw_weekly, list):
+            normalized.setdefault(
+                "schedule_matrix",
+                [
+                    [1 if cell is True else (0 if cell is False else cell) for cell in day]
+                    if isinstance(day, list)
+                    else day
+                    for day in raw_weekly
+                ],
+            )
+        return normalized
+
+    def _log_cached_policy_tampered(self, error_msg: Optional[str], policy_version: Any = None) -> None:
+        logger.error("cached_policy_tampered: %s", error_msg)
+        self.store.log_event(
+            "cached_policy_tampered",
+            datetime.now(timezone.utc),
+            details={
+                "error": error_msg or "Cached policy integrity verification failed",
+                "policy_version": policy_version,
+            },
+        )
+
     def _load_cached_policy(self) -> Optional[AgentPolicy]:
-        saved_policy = self.store.load_policy()
-        return parse_policy(saved_policy) if saved_policy else None
+        try:
+            record = self.store.load_policy_record()
+        except (ValueError, TypeError, json.JSONDecodeError) as error:
+            if self.config is not None:
+                self._log_cached_policy_tampered(f"Corrupted cached policy JSON: {error}")
+            else:
+                logger.warning("Failed to parse cached policy JSON: %s", error)
+            return None
+
+        if not record:
+            return None
+
+        saved_policy = record.get("policy")
+        saved_version = record.get("policy_version")
+        if not isinstance(saved_policy, dict) or not saved_policy:
+            if self.config is not None:
+                self._log_cached_policy_tampered("Invalid cached policy object", saved_version)
+            return None
+
+        integrity = record.get("integrity")
+        if not isinstance(integrity, dict):
+            integrity = {}
+
+        if self.config is not None and integrity:
+            verifiable_policy = self._coerce_cached_policy_for_verification(saved_policy)
+            envelope = {
+                "policy": verifiable_policy,
+                "policy_version": (
+                    saved_version
+                    if saved_version is not None and int(saved_version) > 0
+                    else integrity.get("policy_version")
+                ),
+                "checksum": integrity.get("checksum"),
+                "signature": integrity.get("signature"),
+                "signature_algorithm": integrity.get("signature_algorithm"),
+                "key_id": integrity.get("key_id"),
+            }
+            verify_res = verify_and_parse_agent_policy(
+                envelope,
+                self.config,
+                expected_child_id=self._resolve_expected_child_id(),
+            )
+            if not verify_res.success or verify_res.policy is None:
+                self._log_cached_policy_tampered(verify_res.error, saved_version)
+                return None
+
+            self._active_policy_checksum = verify_res.integrity.get("checksum")
+            return verify_res.policy
+
+        # Fail-closed in production when Ed25519 key is configured (no local PolicySource)
+        # and integrity metadata was stripped/missing from the SQLite cache on disk.
+        if (
+            self.config is not None
+            and (self.config.env or ENV_PRODUCTION).strip().lower() == ENV_PRODUCTION
+            and bool(self.config.ed25519_public_key_pem)
+            and not (self.policy_source.policy_file or self.policy_source.api_url)
+        ):
+            self._log_cached_policy_tampered(
+                "Cached policy missing integrity metadata in production",
+                saved_version,
+            )
+            return None
+
+        try:
+            return parse_policy(saved_policy)
+        except ValueError as error:
+            if self.config is not None:
+                self._log_cached_policy_tampered(str(error), saved_version)
+            else:
+                logger.warning("Cached policy failed validation: %s", error)
+            return None
 
     def _current_policy_version(self) -> Optional[int]:
+        persisted = self.store.load_policy_version()
         if self.policy is not None:
+            if persisted is not None:
+                return max(int(self.policy.version), int(persisted))
             return int(self.policy.version)
-        saved_record = self.store.load_policy_record()
-        if saved_record is not None and saved_record.get("policy_version") is not None:
-            return int(saved_record["policy_version"])
-        return None
+        return persisted
+
+    def _current_policy_checksum(self) -> Optional[str]:
+        if self.policy is None:
+            return None
+        return self._active_policy_checksum
 
     def _resolve_expected_child_id(self) -> Optional[str]:
         store_child = (self.store.child_id or "").strip() if self.store else ""
@@ -494,6 +607,7 @@ class AgentService:
             self.config,
             token,
             current_policy_version=self._current_policy_version(),
+            current_policy_checksum=self._current_policy_checksum(),
             expected_child_id=self._resolve_expected_child_id(),
         )
         if not result.success or result.policy is None:
@@ -509,9 +623,17 @@ class AgentService:
             return result
 
         self.policy = result.policy
+        self._active_policy_checksum = result.integrity.get("checksum")
         self._apply_policy_to_dns_filter(flush_cache=True)
+        cached_payload = (
+            dict(result.raw_policy)
+            if isinstance(result.raw_policy, dict)
+            else result.policy.to_dict()
+        )
+        cached_payload.setdefault("policy_id", result.policy.policy_id)
+        cached_payload.setdefault("timezone", result.policy.timezone)
         self.store.save_policy(
-            result.policy.to_dict(),
+            cached_payload,
             now,
             policy_version=result.policy_version,
             integrity=result.integrity,
