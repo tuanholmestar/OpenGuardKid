@@ -50,7 +50,7 @@ DATABASE_PATH = DATA_DIR / "openguard_kids.db"
 
 
 
-DATABASE_URL = f"sqlite:///{DATABASE_PATH.as_posix()}"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip() or f"sqlite:///{DATABASE_PATH.as_posix()}"
 
 
 

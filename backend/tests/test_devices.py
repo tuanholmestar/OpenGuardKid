@@ -64,9 +64,22 @@ class TestDevicesList:
         """Parent can list their devices."""
         headers, child_id = _create_test_setup(client, db_session, "listdev@example.com")
 
-        # Create devices directly in DB
-        device1 = Device(id="dev-1", child_id=child_id, name="Device 1", device_token_hash="hash1")
-        device2 = Device(id="dev-2", child_id=child_id, name="Device 2", device_token_hash="hash2")
+        # Create devices directly in DB with distinct timestamps (Windows clock can tie within ~15ms)
+        now = datetime.now(timezone.utc)
+        device1 = Device(
+            id="dev-1",
+            child_id=child_id,
+            name="Device 1",
+            device_token_hash="hash1",
+            created_at=now - timedelta(seconds=10),
+        )
+        device2 = Device(
+            id="dev-2",
+            child_id=child_id,
+            name="Device 2",
+            device_token_hash="hash2",
+            created_at=now,
+        )
         db_session.add_all([device1, device2])
         db_session.commit()
 

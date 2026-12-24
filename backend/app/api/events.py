@@ -219,6 +219,7 @@ def ingest_event(
         child_id=data.child_id,
         new_value={"event_id": event.id, "type": event.type, "subject": event.subject},
     )
+    db.commit()
 
     return _event_to_response(event)
 

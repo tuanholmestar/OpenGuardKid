@@ -124,6 +124,7 @@ def test_verify_rejects_domain_tampering_after_signing():
 
 
 def test_parity_agent_and_backend_canonical_with_domains():
+    pytest.importorskip("sqlalchemy")
     sys.path.insert(0, str(_repo_root()))
     from backend.app.services.policy_integrity import _canonicalize_policy as backend_canonicalize
 
@@ -132,6 +133,7 @@ def test_parity_agent_and_backend_canonical_with_domains():
 
 
 def test_parity_agent_and_backend_canonical_empty_domains():
+    pytest.importorskip("sqlalchemy")
     sys.path.insert(0, str(_repo_root()))
     from backend.app.services.policy_integrity import _canonicalize_policy as backend_canonicalize
 

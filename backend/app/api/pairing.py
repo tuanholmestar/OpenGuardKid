@@ -64,6 +64,7 @@ def generate_pairing_code(
         child_id=data.child_id,
         new_value={"code_id": pairing_code.id, "device_name": data.device_name, "expires_in": PAIRING_CODE_EXPIRY_SECONDS},
     )
+    db.commit()
 
     return PairingGenerateResponse(
         code=raw_code,
