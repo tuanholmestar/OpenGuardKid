@@ -13,7 +13,13 @@ from agent.config import (
     load_device_id,
 )
 from agent.core.activity import WindowsActivitySource
-from agent.core.dns_proxy import DNSPolicyFilter, LocalDNSProxy
+from agent.core.dns_proxy import (
+    DEFAULT_UPSTREAM_DNS,
+    DNSPolicyFilter,
+    LocalDNSProxy,
+    WindowsDNSConfigurator,
+    resolve_safe_upstream,
+)
 from agent.core.http_client import HTTPClient
 from agent.core.logging import setup_logging, get_logger
 from agent.core.process_controller import ProcessController
@@ -132,6 +138,9 @@ async def run_agent(
     enforce: bool = False,
     enable_dns_proxy: bool = False,
     dns_port: int = 53,
+    dns_upstream: Optional[str] = None,
+    configure_system_dns: bool = False,
+    dns_interface: str = "Ethernet",
     enable_tray: bool = False,
     stop_event: Optional[asyncio.Event] = None,
 ) -> int:
@@ -187,8 +196,18 @@ async def run_agent(
     )
 
     dns_proxy: Optional[LocalDNSProxy] = None
+    dns_configurator = WindowsDNSConfigurator(interface_name=dns_interface)
+    system_dns_applied = False
     tray_app: Optional[AgentTrayApp] = None
     loop = asyncio.get_running_loop()
+
+    # Startup crash recovery: if a prior run left a stale dns_backup.json, restore original DNS first.
+    if dns_configurator.has_stale_backup():
+        recovered = dns_configurator.recover_from_stale_backup()
+        if recovered:
+            print("[DNS Recovery] Restored original Windows DNS from stale backup.")
+        else:
+            print("[DNS Recovery] Warning: stale DNS backup found; run agent/scripts/restore-dns.ps1 if needed.")
 
     def _schedule_access_request(request_type: str, requested_value: str, reason: str) -> None:
         token = _load_device_token_safe()
@@ -209,14 +228,23 @@ async def run_agent(
 
     try:
         if enable_dns_proxy and not once:
+            raw_upstream = dns_upstream or os.getenv("OGK_DNS_UPSTREAM", DEFAULT_UPSTREAM_DNS)
+            safe_upstream = resolve_safe_upstream(raw_upstream, listen_port=dns_port)
             dns_proxy = LocalDNSProxy(
                 dns_filter,
                 listen_port=dns_port,
+                upstream_host=safe_upstream,
                 on_event=service.record_dns_event,
             )
             bound_port = await dns_proxy.start()
             service.dns_proxy_active = True
-            print(f"[DNS Proxy] Listening on 127.0.0.1:{bound_port}")
+            print(f"[DNS Proxy] Listening on 127.0.0.1:{bound_port} (upstream={safe_upstream})")
+            if configure_system_dns:
+                system_dns_applied = dns_configurator.enable_local_dns("127.0.0.1")
+                if system_dns_applied:
+                    print(f"[DNS Proxy] Pointed adapter '{dns_interface}' to 127.0.0.1 (backup saved)")
+                else:
+                    print(f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1")
 
         if enable_tray and not once:
             tray_app = AgentTrayApp(
@@ -251,6 +279,8 @@ async def run_agent(
         if tray_app is not None:
             tray_app.stop()
         tray_icon_ref["icon"] = None
+        if system_dns_applied or dns_configurator.has_stale_backup():
+            dns_configurator.restore_from_backup()
         if dns_proxy is not None:
             dns_proxy.stop()
         store.close()
@@ -358,6 +388,23 @@ Examples:
         help="UDP port for local DNS proxy (default: 53)",
     )
     parser.add_argument(
+        "--dns-upstream",
+        type=str,
+        default=None,
+        help="External upstream DNS server IP (default: 1.1.1.1; loopback is refused)",
+    )
+    parser.add_argument(
+        "--configure-system-dns",
+        action="store_true",
+        help="Backup Windows adapter DNS and point it to 127.0.0.1 while proxy runs (requires Admin)",
+    )
+    parser.add_argument(
+        "--dns-interface",
+        type=str,
+        default=os.getenv("OGK_DNS_INTERFACE", "Ethernet"),
+        help="Windows network adapter name for --configure-system-dns (default: Ethernet)",
+    )
+    parser.add_argument(
         "--tray",
         action="store_true",
         help="Enable Windows System Tray UI icon and notifications",
@@ -426,6 +473,9 @@ async def main() -> int:
             enforce=args.enforce,
             enable_dns_proxy=args.enable_dns_proxy,
             dns_port=args.dns_port,
+            dns_upstream=args.dns_upstream,
+            configure_system_dns=args.configure_system_dns,
+            dns_interface=args.dns_interface,
             enable_tray=args.tray,
         )
 

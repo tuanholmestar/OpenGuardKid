@@ -137,6 +137,18 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
   const pctClamped = Math.min(100, Math.max(0, pctRaw));
   const remainingMin = Math.max(0, activeChild.dailyLimitMin - activeChild.usedTodayMin);
 
+  const isMockMode = apiClient.isMockMode;
+  const activePolicyId = activeChild.policyMeta?.policyId || '';
+  const isPolicyActive =
+    typeof activeChild.policyMeta?.isActive === 'boolean'
+      ? activeChild.policyMeta.isActive
+      : activePolicyId !== 'Chưa kích hoạt';
+  const parsedMockVersion = (() => {
+    const m = String(activePolicyId).match(/-V(\d+)$/i);
+    return m ? Number(m[1]) : null;
+  })();
+  const activePolicyVersion = activeChild.policyMeta?.version ?? parsedMockVersion ?? null;
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -149,9 +161,25 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
             Theo dõi thời lượng thực tế và gửi lệnh khẩn cấp tới máy của {activeChild.name} trong vòng dưới 5 giây.
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 self-start shadow-sm">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>WebSocket khẩn sẵn sàng · NT3 &amp; NT6 bật</span>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-sm ${
+              isMockMode
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isMockMode ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
+              }`}
+            />
+            {isMockMode ? 'Mock Mode (Giả lập)' : 'Live Server (Real API)'}
+          </span>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 shadow-sm">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>WebSocket khẩn sẵn sàng · NT3 &amp; NT6 bật</span>
+          </div>
         </div>
       </div>
 
@@ -251,9 +279,20 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
             </div>
             <div className="bg-slate-50 rounded-lg p-2.5 col-span-2 sm:col-span-1">
               <span className="block text-slate-500">Chính sách &amp; Đồng hồ</span>
-              <span className="font-semibold text-emerald-700 mt-0.5 block">
-                v{deviceStatus.policyVersion} · Chuẩn
-              </span>
+              {!isPolicyActive ? (
+                <span className="font-semibold text-amber-700 mt-0.5 block">
+                  Chưa kích hoạt policy
+                </span>
+              ) : activePolicyVersion != null &&
+                deviceStatus.policyVersion !== activePolicyVersion ? (
+                <span className="font-semibold text-amber-700 mt-0.5 block">
+                  Máy v{deviceStatus.policyVersion} / Active v{activePolicyVersion}
+                </span>
+              ) : (
+                <span className="font-semibold text-emerald-700 mt-0.5 block">
+                  v{deviceStatus.policyVersion} · Đã khớp
+                </span>
+              )}
             </div>
           </div>
 

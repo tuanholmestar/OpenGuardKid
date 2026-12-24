@@ -8,13 +8,36 @@ from typing import Optional, List, Dict, Any
 
 from backend.app.core.database import get_db
 from backend.app.models import Event, Child, Policy, Device, AccessRequest
-from backend.app.api.auth import get_current_parent
+from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
 from backend.app.services.retention import run_retention
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 AuthTuple = tuple["AuthService", "Parent"]
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def sanitize_csv_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula / DDE triggers (=, +, -, @, tab, CR/LF).
+
+    Note: All `/reports/*` endpoints return JSON (`application/json`). This helper
+    is provided as a defense-in-depth sanitizer for any server-side CSV export so
+    untrusted telemetry subjects or profile strings can never execute formulas in
+    Excel / LibreOffice Calc / Google Sheets.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    text = str(value)
+    if not text:
+        return ""
+    stripped = text.lstrip(" \t\r\n")
+    if text.startswith(_CSV_FORMULA_PREFIXES) or stripped.startswith(("=", "+", "-", "@")):
+        return f"'{text}"
+    return text
 
 
 def _parse_date(value: Optional[str]) -> Optional[date]:
@@ -380,7 +403,7 @@ def unlock_requests(
 
     query = query.order_by(AccessRequest.created_at.desc())
 
-    rows = db.execute(query).all()
+    rows = db.execute(query).scalars().all()
     total = db.execute(count_query).scalar() or 0
 
     return {
@@ -451,15 +474,16 @@ def audit_history(
 @router.post(
     "/retention/run",
     summary="Run data retention: delete events older than 90 days",
+    dependencies=[Depends(require_csrf)],
 )
 def run_data_retention(
     retention_days: int = Query(90, ge=1, description="Retention period in days"),
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Run data retention. Deletes events older than retention_days."""
+    """Run data retention for the authenticated parent's children."""
     _, parent = auth
-    deleted = run_retention(db, retention_days=retention_days)
+    deleted = run_retention(db, retention_days=retention_days, parent_id=parent.id)
     return {
         "deleted_events": deleted,
         "retention_days": retention_days,

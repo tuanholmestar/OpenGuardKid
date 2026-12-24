@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from agent.config import AgentConfig
+from agent.config import AgentConfig, load_child_id
 from agent.core.activity import ActivitySample
-from agent.core.dns_proxy import DNSPolicyFilter
+from agent.core.dns_proxy import DNSPolicyFilter, flush_dns_cache
 from agent.core.http_client import HTTPClient
 from agent.core.logging import get_logger
 from agent.core.policy import (
@@ -74,6 +74,7 @@ class AgentService:
         heartbeat_interval_seconds: int = 60,
         process_controller: Optional[ProcessController] = None,
         dns_filter: Optional[DNSPolicyFilter] = None,
+        dns_cache_flusher: Optional[Callable[[], bool]] = None,
         notifier: Optional[NotificationDispatcher] = None,
         access_status_check_seconds: int = 30,
     ):
@@ -89,6 +90,7 @@ class AgentService:
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.process_controller = process_controller
         self.dns_filter = dns_filter
+        self._dns_cache_flusher = dns_cache_flusher
         self.notifier = notifier
 
         self.command_state = CommandState()
@@ -114,7 +116,29 @@ class AgentService:
         saved_policy = self.store.load_policy()
         return parse_policy(saved_policy) if saved_policy else None
 
-    def _apply_policy_to_dns_filter(self) -> None:
+    def _current_policy_version(self) -> Optional[int]:
+        if self.policy is not None:
+            return int(self.policy.version)
+        saved_record = self.store.load_policy_record()
+        if saved_record is not None and saved_record.get("policy_version") is not None:
+            return int(saved_record["policy_version"])
+        return None
+
+    def _resolve_expected_child_id(self) -> Optional[str]:
+        store_child = (self.store.child_id or "").strip() if self.store else ""
+        config_child = (self.config.child_id or "").strip() if self.config else ""
+        # Prefer explicit store/config child IDs; only fall back to disk pairing file
+        # if neither is set, so unit tests never leak host pairing state.
+        if store_child and (store_child != "child_001" or not config_child):
+            return store_child
+        if config_child:
+            return config_child
+        if store_child:
+            return store_child
+        disk_child = load_child_id()
+        return disk_child.strip() if disk_child else None
+
+    def _apply_policy_to_dns_filter(self, *, flush_cache: bool = False) -> None:
         if self.dns_filter is not None and self.policy is not None:
             self.dns_filter.update_from_policy(
                 blocked_web_categories=self.policy.blocked_web_categories,
@@ -122,6 +146,14 @@ class AgentService:
                 blocked_domains=self.policy.blocked_domains,
                 allowed_domains=self.policy.allowed_domains,
             )
+            if flush_cache:
+                try:
+                    if self._dns_cache_flusher is not None:
+                        self._dns_cache_flusher()
+                    else:
+                        flush_dns_cache()
+                except Exception as error:
+                    logger.warning("DNS cache flush after policy update failed: %s", error)
 
     def record_dns_event(
         self,
@@ -229,7 +261,7 @@ class AgentService:
 
         if updated_policy is not None:
             self.policy = updated_policy
-            self._apply_policy_to_dns_filter()
+            self._apply_policy_to_dns_filter(flush_cache=True)
             self.store.save_policy(
                 updated_policy.to_dict(),
                 now,
@@ -457,7 +489,13 @@ class AgentService:
             return None
 
         now = now or datetime.now(timezone.utc)
-        result = await fetch_active_policy(self.http_client, self.config, token)
+        result = await fetch_active_policy(
+            self.http_client,
+            self.config,
+            token,
+            current_policy_version=self._current_policy_version(),
+            expected_child_id=self._resolve_expected_child_id(),
+        )
         if not result.success or result.policy is None:
             self.store.log_event(
                 "policy_sync_failed",
@@ -471,7 +509,7 @@ class AgentService:
             return result
 
         self.policy = result.policy
-        self._apply_policy_to_dns_filter()
+        self._apply_policy_to_dns_filter(flush_cache=True)
         self.store.save_policy(
             result.policy.to_dict(),
             now,

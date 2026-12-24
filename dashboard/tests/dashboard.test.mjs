@@ -1,7 +1,14 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { INITIAL_MOCK_STATE } from '../src/mocks/mockData.js';
-import { apiClient, ApiError, DEMO_CREDENTIALS } from '../src/services/apiClient.js';
+import {
+  apiClient,
+  ApiError,
+  buildReportCsv,
+  DEMO_CREDENTIALS,
+  formatCsvCell,
+  sanitizeCsvCell,
+} from '../src/services/apiClient.js';
 
 // BUG-03 regression: the Vite dev-server proxy must not rewrite the request
 // Host/Origin toward the backend target (http://127.0.0.1:8000). If it did,
@@ -331,5 +338,47 @@ test('Policy, Apps SHA-256, Custom Domains (NT2/NT6), Commands, Requests, Events
   const afterWipeEvents = await apiClient.getEvents({ childId: child.id });
   assert.equal(afterWipeEvents.events.length, 0);
   assert.ok(wiped.state.auditLogs.length >= 5, 'Nhật ký kiểm toán (NT5) phải ghi nhận mọi thay đổi');
+});
+
+test('CSV export: chống chèn công thức bảng tính (CSV Formula Injection)', () => {
+  const dangerousCases = [
+    ["=CMD|'/C calc'!A0", "'=CMD|'/C calc'!A0"],
+    ['+1+1', "'+1+1"],
+    ['-1+1', "'-1+1"],
+    ['@SUM(1,2)', "'@SUM(1,2)"],
+    ['\t=1+1', "'\t=1+1"],
+    ['\r=1+1', "'\r=1+1"],
+    ['  =HYPERLINK("http://evil","x")', "'  =HYPERLINK(\"http://evil\",\"x\")"],
+  ];
+
+  for (const [input, expectedSanitized] of dangerousCases) {
+    assert.equal(sanitizeCsvCell(input), expectedSanitized);
+    const quoted = formatCsvCell(input);
+    assert.equal(quoted, `"${expectedSanitized.replace(/"/g, '""')}"`);
+    assert.ok(quoted.startsWith('"\''), `Ô nguy hiểm phải bắt đầu bằng "' : ${quoted}`);
+  }
+
+  // Safe values remain unprefixed
+  assert.equal(sanitizeCsvCell('vio.edu.vn'), 'vio.edu.vn');
+  assert.equal(formatCsvCell(45), '"45"');
+  assert.equal(formatCsvCell(null), '""');
+
+  // Full report CSV serialization neutralizes formulas across child name, apps, and domains
+  const csv = buildReportCsv({
+    id: 'child-sec',
+    name: "=CMD|'/C calc'!A0",
+    report: {
+      dailyUsage: [{ day: 'T2', minutes: 30, limit: 90 }],
+      topApps: [{ name: '+1+1', group: '@SUM(1,2)', minutes: 20 }],
+      topDomains: [{ domain: '-2+3', category: '\t=evil()', minutes: 10 }],
+    },
+  });
+
+  assert.ok(csv.startsWith('\uFEFF'), 'CSV phải có UTF-8 BOM cho Excel tiếng Việt');
+  assert.ok(csv.includes('"\'=CMD|\'/C calc\'!A0"'));
+  assert.ok(csv.includes('"\'+1+1"'));
+  assert.ok(csv.includes('"\'@SUM(1,2)"'));
+  assert.ok(csv.includes('"\'-2+3"'));
+  assert.ok(csv.includes('"\'\t=evil()"'));
 });
 

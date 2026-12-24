@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from agent.config import AgentConfig
 from agent.core.activity import ActivitySample
 from agent.core.crypto import canonicalize_policy_for_verification
+from agent.core.dns_proxy import DNSPolicyFilter
 from agent.core.http_client import HTTPClient
 from agent.service.agent_service import AgentService
 from agent.service.policy_sync import verify_and_parse_agent_policy
@@ -318,5 +319,130 @@ async def test_failed_verification_preserves_old_active_policy(tmp_path):
 
         record = store.load_policy_record()
         assert record["policy_version"] == 1
+    finally:
+        store.close()
+
+
+def test_policy_anti_replay_rejects_older_version_and_allows_equal_or_newer():
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+
+    older = _signed_response(private_key, _policy(version=2))
+    same = _signed_response(private_key, _policy(version=3))
+    newer = _signed_response(private_key, _policy(version=4))
+
+    res_older = verify_and_parse_agent_policy(older, cfg, current_policy_version=3)
+    assert res_older.success is False
+    assert res_older.policy is None
+    assert "replay" in (res_older.error or "").lower()
+
+    res_same = verify_and_parse_agent_policy(same, cfg, current_policy_version=3)
+    assert res_same.success is True
+    assert res_same.policy_version == 3
+
+    res_newer = verify_and_parse_agent_policy(newer, cfg, current_policy_version=3)
+    assert res_newer.success is True
+    assert res_newer.policy_version == 4
+
+
+def test_policy_anti_replay_rejects_tampered_outer_envelope_version():
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+
+    # Attacker wraps validly-signed v1 policy with fake outer policy_version=99
+    replayed = _signed_response(private_key, _policy(version=1))
+    replayed["policy_version"] = 99
+
+    result = verify_and_parse_agent_policy(replayed, cfg, current_policy_version=2)
+    assert result.success is False
+    assert "mismatch" in (result.error or "").lower()
+
+
+def test_cross_child_policy_binding_rejects_mismatched_child_id():
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+
+    other_child_policy = _signed_response(private_key, _policy(version=2, child_id="child-other"))
+    result = verify_and_parse_agent_policy(
+        other_child_policy,
+        cfg,
+        expected_child_id="child-1",
+    )
+    assert result.success is False
+    assert result.policy is None
+    assert "cross-child" in (result.error or "").lower()
+
+    # Matching child_id is accepted
+    own_child_policy = _signed_response(private_key, _policy(version=2, child_id="child-1"))
+    ok_res = verify_and_parse_agent_policy(
+        own_child_policy,
+        cfg,
+        expected_child_id="child-1",
+    )
+    assert ok_res.success is True
+
+
+@pytest.mark.asyncio
+async def test_agent_service_rejects_replay_and_cross_child_and_flushes_dns_on_update(tmp_path):
+    private_key, public_pem = _keypair()
+    v2_ok = _signed_response(private_key, _policy(version=2, id="pol-v2", child_id="child-1"))
+    v3_ok = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3", child_id="child-1", blocked_domains=["bad.example"]),
+    )
+    v2_replay = _signed_response(private_key, _policy(version=2, id="pol-v2", child_id="child-1"))
+    v4_wrong_child = _signed_response(
+        private_key,
+        _policy(version=4, id="pol-v4", child_id="child-2"),
+    )
+
+    get_mock = AsyncMock(side_effect=[v2_ok, v3_ok, v2_replay, v4_wrong_child])
+    client = _FakeClient(get_mock)
+    config = _config(public_key_pem=public_pem)
+    store = EventStore(str(tmp_path / "agent.sqlite3"), device_id="dev-1", child_id="child-1")
+    dns_filter = DNSPolicyFilter()
+    flush_calls = []
+
+    class _Source:
+        def sample(self):
+            return ActivitySample("active", "chrome.exe", 5)
+
+    service = AgentService(
+        store=store,
+        activity_source=_Source(),
+        config=config,
+        http_client=client,
+        device_token_provider=lambda: "device-token",
+        dns_filter=dns_filter,
+        dns_cache_flusher=lambda: (flush_calls.append(1) or True),
+    )
+
+    try:
+        r1 = await service.sync_policy_from_backend()
+        assert r1.success is True
+        assert service.policy.version == 2
+        assert len(flush_calls) == 1
+
+        r2 = await service.sync_policy_from_backend()
+        assert r2.success is True
+        assert service.policy.version == 3
+        assert dns_filter.evaluate("bad.example").action == "block"
+        assert len(flush_calls) == 2
+
+        # Replay of validly-signed v2 must be rejected; v3 preserved; DNS flush NOT called
+        r3 = await service.sync_policy_from_backend()
+        assert r3.success is False
+        assert "replay" in (r3.error or "").lower()
+        assert service.policy.version == 3
+        assert store.load_policy_record()["policy_version"] == 3
+        assert len(flush_calls) == 2
+
+        # Validly-signed v4 for another child must be rejected; v3 preserved; DNS flush NOT called
+        r4 = await service.sync_policy_from_backend()
+        assert r4.success is False
+        assert "cross-child" in (r4.error or "").lower()
+        assert service.policy.version == 3
+        assert store.load_policy_record()["policy_version"] == 3
+        assert len(flush_calls) == 2
     finally:
         store.close()

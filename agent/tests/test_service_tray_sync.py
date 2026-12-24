@@ -27,7 +27,15 @@ from agent.service.windows_service import (
     uninstall_background_service,
 )
 from agent.storage.event_store import EventStore
-from agent.tray.tray_app import AgentTrayApp, NotificationDispatcher, TrayStatusSnapshot
+from agent.tray.tray_app import (
+    AgentTrayApp,
+    NotificationDispatcher,
+    REQUEST_DIALOG_CONFIG,
+    TrayStatusSnapshot,
+    WarningTracker,
+    prompt_request_reason,
+    validate_request_reason,
+)
 
 
 class _FakeHTTPClient(HTTPClient):
@@ -292,3 +300,99 @@ def test_tray_app_snapshot_and_callbacks():
     tray._handle_false_positive()
     assert len(requested) == 2
     assert len(dispatcher.history) == 2
+
+
+def test_warning_tracker_thresholds_and_reset_on_bonus_time():
+    tracker = WarningTracker()
+
+    assert tracker.check(15) == []
+    assert tracker.check(10) == [10]
+    assert tracker.check(9) == []
+    assert tracker.check(5) == [5]
+    assert tracker.check(4) == []
+    assert tracker.check(1) == [1]
+    assert tracker.check(0) == []
+    assert tracker.warned_thresholds == frozenset({10, 5, 1})
+
+    # Parent grants +15m bonus -> remaining jumps to 15 -> thresholds reset
+    assert tracker.check(15) == []
+    assert tracker.warned_thresholds == frozenset()
+    assert tracker.check(10) == [10]
+    assert tracker.check(5) == [5]
+
+    tracker.reset()
+    assert tracker.warned_thresholds == frozenset()
+    assert tracker.last_remaining is None
+    assert tracker.check(1) == [10, 5, 1]
+
+
+def test_validate_request_reason_and_headless_prompt():
+    placeholder = REQUEST_DIALOG_CONFIG["extra_time"]["placeholder"]
+
+    ok_empty, _, err_empty = validate_request_reason("   ", placeholder=placeholder)
+    assert ok_empty is False
+    assert err_empty is not None
+
+    ok_ph, _, _ = validate_request_reason(placeholder, placeholder=placeholder)
+    assert ok_ph is False
+
+    ok_long, _, _ = validate_request_reason("x" * 501, placeholder=placeholder)
+    assert ok_long is False
+
+    ok_valid, cleaned, err_valid = validate_request_reason(
+        "  Em cần thêm 15 phút làm bài tập Toán  ",
+        placeholder=placeholder,
+    )
+    assert ok_valid is True
+    assert cleaned == "Em cần thêm 15 phút làm bài tập Toán"
+    assert err_valid is None
+
+    val, reason = prompt_request_reason("extra_time", headless=True)
+    assert val == "15m"
+    assert reason
+
+
+def test_tray_app_custom_reason_dialog_cancel_and_warnings():
+    requested = []
+    dispatcher = NotificationDispatcher()
+    snapshot = TrayStatusSnapshot(paired=True, online=True, quota_minutes=60, remaining_minutes=10)
+
+    # 1. Valid user reason submitted via dialog prompt
+    tray = AgentTrayApp(
+        status_provider=lambda: snapshot,
+        on_request_extra_time=lambda val, rsn: requested.append(("extra", val, rsn)),
+        on_report_false_positive=lambda val, rsn: requested.append(("fp", val, rsn)),
+        dispatcher=dispatcher,
+        reason_prompt=lambda req_type: (
+            ("15m", "Em đang làm bài tập tiếng Anh")
+            if req_type == "extra_time"
+            else ("olm.vn", "Trang học tập bị chặn nhầm")
+        ),
+    )
+
+    tray._handle_extra_time()
+    tray._handle_false_positive()
+    assert requested == [
+        ("extra", "15m", "Em đang làm bài tập tiếng Anh"),
+        ("fp", "olm.vn", "Trang học tập bị chặn nhầm"),
+    ]
+    assert len(dispatcher.history) == 2
+
+    # 2. Cancelled dialog or blank reason must NOT submit or notify
+    cancelled_tray = AgentTrayApp(
+        status_provider=lambda: snapshot,
+        on_request_extra_time=lambda val, rsn: requested.append(("extra", val, rsn)),
+        on_report_false_positive=lambda val, rsn: requested.append(("fp", val, rsn)),
+        dispatcher=dispatcher,
+        reason_prompt=lambda req_type: None if req_type == "extra_time" else ("site.com", "   "),
+    )
+    cancelled_tray._handle_extra_time()
+    cancelled_tray._handle_false_positive()
+    assert len(requested) == 2
+    assert len(dispatcher.history) == 2
+
+    # 3. Warning tracker integration dispatches notifications once per threshold
+    assert tray.check_and_notify_warnings(10) == [10]
+    assert tray.check_and_notify_warnings(9) == []
+    assert tray.check_and_notify_warnings(5) == [5]
+    assert len(dispatcher.history) == 4

@@ -5,16 +5,25 @@ Implements RFC 1035 DNS packet parsing & response building using Python stdlib o
 """
 
 import asyncio
+import ipaddress
+import json
+import os
 import socket
 import struct
 import subprocess
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
+from agent.config import get_config_path
 from agent.core.logging import get_logger
 
 logger = get_logger("dns_proxy")
+
+DEFAULT_UPSTREAM_DNS = "1.1.1.1"
+DNS_BACKUP_FILENAME = "dns_backup.json"
 
 
 # DNS Record Types
@@ -319,6 +328,234 @@ class DNSPolicyFilter:
         return DNSDecision(action="allow", domain=domain, reason="allowed")
 
 
+def _normalize_host(raw_host: Optional[str]) -> str:
+    host = (raw_host or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1].strip()
+    return host.rstrip(".").lower()
+
+
+def is_loopback_or_self_upstream(
+    host: Optional[str],
+    *,
+    listen_host: Optional[str] = None,
+    listen_port: Optional[int] = None,
+    upstream_port: Optional[int] = None,
+) -> bool:
+    """Return True if `host` points to loopback, unspecified, or the proxy itself."""
+    cleaned = _normalize_host(host)
+    if not cleaned:
+        return True
+
+    if cleaned == "localhost" or cleaned.endswith(".localhost"):
+        return True
+
+    # Strip IPv6 zone scope (e.g. ::1%lo0) before IP address parsing.
+    ip_candidate = cleaned.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(ip_candidate)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if ip_obj.is_loopback or ip_obj.is_unspecified:
+            return True
+        mapped_v4 = getattr(ip_obj, "ipv4_mapped", None)
+        if mapped_v4 is not None and (mapped_v4.is_loopback or mapped_v4.is_unspecified):
+            return True
+
+    if listen_host:
+        normalized_listen = _normalize_host(listen_host)
+        if cleaned == normalized_listen:
+            if listen_port is None or upstream_port is None or listen_port == upstream_port:
+                return True
+
+    return False
+
+
+def validate_upstream_host(
+    upstream_host: str,
+    *,
+    listen_host: str = "127.0.0.1",
+    listen_port: int = 53,
+    upstream_port: int = 53,
+) -> str:
+    """Validate upstream DNS host to prevent recursive forwarding loops."""
+    if is_loopback_or_self_upstream(
+        upstream_host,
+        listen_host=listen_host,
+        listen_port=listen_port,
+        upstream_port=upstream_port,
+    ):
+        raise ValueError(
+            f"Refusing unsafe loopback/self DNS upstream '{upstream_host}'; "
+            f"configure an external resolver such as '{DEFAULT_UPSTREAM_DNS}'."
+        )
+    return _normalize_host(upstream_host)
+
+
+def resolve_safe_upstream(
+    upstream_host: Optional[str],
+    *,
+    fallback: str = DEFAULT_UPSTREAM_DNS,
+    listen_host: str = "127.0.0.1",
+    listen_port: int = 53,
+    upstream_port: int = 53,
+) -> str:
+    """Return a validated upstream DNS host, falling back safely to `fallback`."""
+    try:
+        return validate_upstream_host(
+            upstream_host or "",
+            listen_host=listen_host,
+            listen_port=listen_port,
+            upstream_port=upstream_port,
+        )
+    except ValueError as error:
+        logger.warning("%s Falling back to %s.", error, fallback)
+        return fallback
+
+
+def flush_dns_cache(
+    *,
+    dry_run: bool = False,
+    runner: Optional[Callable[[List[str]], Any]] = None,
+    force: bool = False,
+) -> bool:
+    """Flush the OS DNS resolver cache (Windows `ipconfig /flushdns`; no-op elsewhere/tests)."""
+    if dry_run:
+        return True
+    if runner is None and not force:
+        if os.name != "nt" or os.getenv("PYTEST_CURRENT_TEST"):
+            return False
+
+    cmd = ["ipconfig", "/flushdns"]
+    try:
+        if runner is not None:
+            result = runner(cmd)
+        else:
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as error:
+        logger.warning("Failed to execute ipconfig /flushdns: %s", error)
+        return False
+
+    ok = getattr(result, "returncode", 1) == 0
+    if not ok:
+        stderr = (getattr(result, "stderr", "") or "").strip()
+        logger.warning("ipconfig /flushdns returned non-zero status: %s", stderr)
+    return ok
+
+
+def get_dns_backup_path() -> Path:
+    """Return default persistent JSON path for Windows DNS adapter backup."""
+    return get_config_path() / DNS_BACKUP_FILENAME
+
+
+def _parse_ip_for_family(token: str, family: int) -> Optional[str]:
+    cleaned = token.strip().rstrip(",")
+    if not cleaned or cleaned.lower() == "none":
+        return None
+    ip_text = cleaned.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(ip_text)
+    except ValueError:
+        return None
+    if family == 4 and ip_obj.version != 4:
+        return None
+    if family == 6 and ip_obj.version != 6:
+        return None
+    return cleaned
+
+
+def parse_netsh_dns_output(output: str, *, family: int = 4) -> Tuple[bool, List[str]]:
+    """Parse `netsh interface ipv4/ipv6 show dnsservers` output into `(is_dhcp, servers)`.
+
+    Filters out loopback servers from static backups so crash recovery never restores
+    a broken 127.0.0.1 / ::1 resolver.
+    """
+    is_dhcp: Optional[bool] = None
+    servers: List[str] = []
+    collecting_servers = False
+
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        lower = line.lower()
+
+        if "dhcp" in lower and ("dns" in lower or "configured" in lower or ":" in line):
+            is_dhcp = True
+            collecting_servers = True
+            if ":" in line:
+                _, after = line.split(":", 1)
+                ip_val = _parse_ip_for_family(after.strip(), family)
+                if ip_val:
+                    servers.append(ip_val)
+            continue
+
+        if ("statically configured" in lower or "static" in lower) and ":" in line:
+            is_dhcp = False
+            collecting_servers = True
+            _, after = line.split(":", 1)
+            ip_val = _parse_ip_for_family(after.strip(), family)
+            if ip_val:
+                servers.append(ip_val)
+            continue
+
+        if collecting_servers:
+            # Stop collecting when the next key:value header (e.g. "Register with which suffix:") begins.
+            if ":" in line and _parse_ip_for_family(line, family) is None:
+                collecting_servers = False
+                continue
+            ip_val = _parse_ip_for_family(line, family)
+            if ip_val:
+                servers.append(ip_val)
+
+    if is_dhcp is None:
+        return True, []
+
+    if not is_dhcp:
+        non_loopback = [
+            srv for srv in servers if not is_loopback_or_self_upstream(srv)
+        ]
+        if servers and not non_loopback:
+            # Adapter was already pointed exclusively at loopback (e.g., from an unrecovered crash).
+            # Fall back to DHCP so rollback always restores connectivity.
+            return True, []
+        return False, non_loopback
+
+    return True, servers
+
+
+@dataclass
+class AdapterDNSBackup:
+    """Original IPv4/IPv6 DNS configuration and DHCP flags for a Windows network adapter."""
+
+    interface_name: str
+    ipv4_dhcp: bool = True
+    ipv4_servers: List[str] = field(default_factory=list)
+    ipv6_dhcp: bool = True
+    ipv6_servers: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "interface_name": self.interface_name,
+            "ipv4_dhcp": bool(self.ipv4_dhcp),
+            "ipv4_servers": list(self.ipv4_servers),
+            "ipv6_dhcp": bool(self.ipv6_dhcp),
+            "ipv6_servers": list(self.ipv6_servers),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "AdapterDNSBackup":
+        return cls(
+            interface_name=str(data.get("interface_name") or "").strip(),
+            ipv4_dhcp=bool(data.get("ipv4_dhcp", True)),
+            ipv4_servers=[str(s).strip() for s in (data.get("ipv4_servers") or []) if str(s).strip()],
+            ipv6_dhcp=bool(data.get("ipv6_dhcp", True)),
+            ipv6_servers=[str(s).strip() for s in (data.get("ipv6_servers") or []) if str(s).strip()],
+        )
+
+
 class _DNSUDPProtocol(asyncio.DatagramProtocol):
     def __init__(self, proxy: "LocalDNSProxy"):
         self.proxy = proxy
@@ -345,17 +582,23 @@ class LocalDNSProxy:
         *,
         listen_host: str = "127.0.0.1",
         listen_port: int = 53,
-        upstream_host: str = "1.1.1.1",
+        upstream_host: str = DEFAULT_UPSTREAM_DNS,
         upstream_port: int = 53,
         upstream_timeout: float = 3.0,
         use_nxdomain: bool = False,
         on_event: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
         upstream_forwarder: Optional[Callable[[bytes], Any]] = None,
     ):
+        validated_upstream = validate_upstream_host(
+            upstream_host,
+            listen_host=listen_host,
+            listen_port=listen_port,
+            upstream_port=upstream_port,
+        )
         self.policy_filter = policy_filter
         self.listen_host = listen_host
         self.listen_port = listen_port
-        self.upstream_host = upstream_host
+        self.upstream_host = validated_upstream
         self.upstream_port = upstream_port
         self.upstream_timeout = upstream_timeout
         self.use_nxdomain = use_nxdomain
@@ -431,50 +674,336 @@ class LocalDNSProxy:
 
 
 class WindowsDNSConfigurator:
-    """Helper to point a Windows network interface to 127.0.0.1 and restore DHCP DNS on exit."""
+    """Manages Windows adapter DNS backup, switch to 127.0.0.1, crash recovery, and rollback."""
 
-    def __init__(self, interface_name: str = "Wi-Fi", dry_run: bool = False):
+    def __init__(
+        self,
+        interface_name: str = "Wi-Fi",
+        dry_run: bool = False,
+        *,
+        interfaces: Optional[Iterable[str]] = None,
+        backup_path: Optional[Path] = None,
+        command_runner: Optional[Callable[[List[str]], Any]] = None,
+    ):
         self.interface_name = interface_name
+        if interfaces is not None:
+            self.interfaces: List[str] = [
+                str(name).strip() for name in interfaces if str(name).strip()
+            ]
+        else:
+            self.interfaces = [interface_name.strip()] if interface_name and interface_name.strip() else []
         self.dry_run = dry_run
+        self.backup_path: Path = Path(backup_path) if backup_path is not None else get_dns_backup_path()
+        self._runner = command_runner or self._default_run
+        self._custom_runner = command_runner is not None
         self._applied = False
 
-    def enable_local_dns(self, dns_ip: str = "127.0.0.1") -> bool:
-        cmd = [
-            "netsh",
-            "interface",
-            "ip",
-            "set",
-            "dns",
-            f"name={self.interface_name}",
-            "static",
-            dns_ip,
-        ]
+    @staticmethod
+    def _default_run(cmd: List[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    def _run_cmd(self, cmd: List[str]) -> Any:
+        try:
+            return self._runner(cmd)
+        except OSError as error:
+            logger.warning("DNS command %s failed: %s", cmd, error)
+            return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr=str(error))
+
+    def has_stale_backup(self) -> bool:
+        """Return True if a persisted DNS backup file exists on disk."""
+        return self.backup_path.exists()
+
+    def load_backup(self) -> Optional[Dict[str, Any]]:
+        """Read the persisted DNS backup JSON file, returning None if absent or invalid."""
+        if not self.backup_path.exists():
+            return None
+        try:
+            data = json.loads(self.backup_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            logger.warning("Failed to read DNS backup file %s: %s", self.backup_path, error)
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("adapters"), list):
+            logger.warning("Malformed DNS backup file %s", self.backup_path)
+            return None
+        return data
+
+    def _write_backup_atomic(self, payload: Dict[str, Any]) -> None:
+        self.backup_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.backup_path.with_suffix(self.backup_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, self.backup_path)
+
+    def _remove_backup_file(self) -> None:
+        try:
+            if self.backup_path.exists():
+                self.backup_path.unlink()
+        except OSError as error:
+            logger.warning("Failed to remove DNS backup file %s: %s", self.backup_path, error)
+
+    def capture_adapter_state(self, interface_name: str) -> AdapterDNSBackup:
+        """Capture an adapter's current IPv4 and IPv6 DNS servers and DHCP flags."""
+        if self.dry_run and not self._custom_runner:
+            return AdapterDNSBackup(interface_name=interface_name)
+
+        v4_res = self._run_cmd(
+            ["netsh", "interface", "ipv4", "show", "dnsservers", f"name={interface_name}"]
+        )
+        if getattr(v4_res, "returncode", 1) == 0:
+            v4_dhcp, v4_servers = parse_netsh_dns_output(getattr(v4_res, "stdout", ""), family=4)
+        else:
+            v4_dhcp, v4_servers = True, []
+
+        v6_res = self._run_cmd(
+            ["netsh", "interface", "ipv6", "show", "dnsservers", f"name={interface_name}"]
+        )
+        if getattr(v6_res, "returncode", 1) == 0:
+            v6_dhcp, v6_servers = parse_netsh_dns_output(getattr(v6_res, "stdout", ""), family=6)
+        else:
+            v6_dhcp, v6_servers = True, []
+
+        return AdapterDNSBackup(
+            interface_name=interface_name,
+            ipv4_dhcp=v4_dhcp,
+            ipv4_servers=v4_servers,
+            ipv6_dhcp=v6_dhcp,
+            ipv6_servers=v6_servers,
+        )
+
+    def backup_current_dns(self, local_dns: str = "127.0.0.1") -> List[AdapterDNSBackup]:
+        """Persist original DNS settings of all target adapters before modification.
+
+        If a backup file already exists (e.g. from an unrecovered crash), preserve the
+        original backup instead of overwriting it with 127.0.0.1.
+        """
+        existing = self.load_backup()
+        if existing is not None:
+            logger.info("Preserving existing DNS backup at %s", self.backup_path)
+            return [
+                AdapterDNSBackup.from_dict(item)
+                for item in existing["adapters"]
+                if isinstance(item, dict) and item.get("interface_name")
+            ]
+
+        adapters = [self.capture_adapter_state(iface) for iface in self.interfaces]
+        payload = {
+            "version": 1,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "pid": os.getpid(),
+            "local_dns": local_dns,
+            "adapters": [adapter.to_dict() for adapter in adapters],
+        }
+        self._write_backup_atomic(payload)
+        logger.info("Saved DNS backup for %d adapter(s) to %s", len(adapters), self.backup_path)
+        return adapters
+
+    def _restore_family_dns(
+        self,
+        interface_name: str,
+        *,
+        family: str,
+        is_dhcp: bool,
+        servers: List[str],
+    ) -> bool:
+        if is_dhcp:
+            res = self._run_cmd(
+                ["netsh", "interface", family, "set", "dnsservers", f"name={interface_name}", "source=dhcp"]
+            )
+            return getattr(res, "returncode", 1) == 0
+
+        if not servers:
+            res = self._run_cmd(
+                ["netsh", "interface", family, "delete", "dnsservers", f"name={interface_name}", "address=all"]
+            )
+            return getattr(res, "returncode", 1) == 0
+
+        first_res = self._run_cmd(
+            [
+                "netsh",
+                "interface",
+                family,
+                "set",
+                "dnsservers",
+                f"name={interface_name}",
+                "source=static",
+                f"address={servers[0]}",
+                "register=primary",
+                "validate=no",
+            ]
+        )
+        if getattr(first_res, "returncode", 1) != 0:
+            return False
+
+        for idx, extra_srv in enumerate(servers[1:], start=2):
+            add_res = self._run_cmd(
+                [
+                    "netsh",
+                    "interface",
+                    family,
+                    "add",
+                    "dnsservers",
+                    f"name={interface_name}",
+                    f"address={extra_srv}",
+                    f"index={idx}",
+                    "validate=no",
+                ]
+            )
+            if getattr(add_res, "returncode", 1) != 0:
+                return False
+        return True
+
+    def enable_local_dns(
+        self,
+        dns_ip: str = "127.0.0.1",
+        *,
+        clear_ipv6_dns: bool = False,
+    ) -> bool:
+        """Backup original adapter DNS settings to disk, then point adapters to `dns_ip`."""
+        if not self.interfaces:
+            logger.warning("No network interfaces configured for WindowsDNSConfigurator")
+            return False
+
+        self.backup_current_dns(local_dns=dns_ip)
+
         if self.dry_run:
             self._applied = True
             return True
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        self._applied = result.returncode == 0
-        if not self._applied:
-            logger.warning("Failed to set Windows DNS (%s): %s", self.interface_name, result.stderr.strip())
-        return self._applied
 
-    def restore_dhcp_dns(self) -> bool:
-        cmd = [
-            "netsh",
-            "interface",
-            "ip",
-            "set",
-            "dns",
-            f"name={self.interface_name}",
-            "dhcp",
+        all_ok = True
+        any_changed = False
+        for iface in self.interfaces:
+            cmd = [
+                "netsh",
+                "interface",
+                "ipv4",
+                "set",
+                "dnsservers",
+                f"name={iface}",
+                "source=static",
+                f"address={dns_ip}",
+                "register=primary",
+                "validate=no",
+            ]
+            result = self._run_cmd(cmd)
+            if getattr(result, "returncode", 1) == 0:
+                any_changed = True
+                if clear_ipv6_dns:
+                    self._run_cmd(
+                        [
+                            "netsh",
+                            "interface",
+                            "ipv6",
+                            "delete",
+                            "dnsservers",
+                            f"name={iface}",
+                            "address=all",
+                        ]
+                    )
+            else:
+                all_ok = False
+                stderr = (getattr(result, "stderr", "") or "").strip()
+                logger.warning("Failed to set Windows DNS (%s): %s", iface, stderr)
+
+        if all_ok:
+            self._applied = True
+            self.flush_dns_cache()
+            return True
+
+        if any_changed:
+            # Roll back partial modifications immediately so adapters are never left half-configured.
+            logger.warning("Partial DNS switch failure; rolling back from backup")
+            self.restore_from_backup()
+        else:
+            # Nothing was modified; remove the freshly created backup only if we weren't already applied.
+            if not self._applied:
+                self._remove_backup_file()
+        self._applied = False
+        return False
+
+    def restore_from_backup(self) -> bool:
+        """Restore each adapter's original IPv4/IPv6 DNS and DHCP mode from `dns_backup.json`."""
+        if not self.backup_path.exists():
+            return False
+
+        backup = self.load_backup()
+        if backup is None:
+            # Corrupted backup file: safest crash recovery is restoring DHCP on known interfaces.
+            logger.warning("DNS backup corrupted; falling back to DHCP restore")
+            ok = self.restore_dhcp_dns()
+            if ok:
+                self._remove_backup_file()
+            return ok
+
+        adapters = [
+            AdapterDNSBackup.from_dict(item)
+            for item in backup.get("adapters", [])
+            if isinstance(item, dict) and item.get("interface_name")
         ]
-        if self.dry_run:
+        if not adapters:
+            self._remove_backup_file()
             self._applied = False
             return True
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        ok = result.returncode == 0
-        if ok:
+
+        if self.dry_run:
+            self._remove_backup_file()
             self._applied = False
-        else:
-            logger.warning("Failed to restore DHCP DNS (%s): %s", self.interface_name, result.stderr.strip())
-        return ok
+            return True
+
+        all_ok = True
+        for adapter in adapters:
+            v4_ok = self._restore_family_dns(
+                adapter.interface_name,
+                family="ipv4",
+                is_dhcp=adapter.ipv4_dhcp,
+                servers=adapter.ipv4_servers,
+            )
+            v6_ok = self._restore_family_dns(
+                adapter.interface_name,
+                family="ipv6",
+                is_dhcp=adapter.ipv6_dhcp,
+                servers=adapter.ipv6_servers,
+            )
+            if not (v4_ok and v6_ok):
+                all_ok = False
+                logger.warning("Failed to fully restore DNS for adapter %s", adapter.interface_name)
+
+        self.flush_dns_cache()
+        if all_ok:
+            self._remove_backup_file()
+            self._applied = False
+        return all_ok
+
+    def recover_from_stale_backup(self) -> bool:
+        """Startup crash-recovery hook: restore DNS if a stale backup file exists."""
+        if not self.has_stale_backup():
+            return False
+        logger.warning(
+            "Detected stale DNS backup at %s from an unclean prior exit; restoring original DNS.",
+            self.backup_path,
+        )
+        return self.restore_from_backup()
+
+    def restore_dhcp_dns(self) -> bool:
+        """Emergency fallback to restore IPv4/IPv6 DNS to DHCP on configured interfaces."""
+        if self.dry_run:
+            self._remove_backup_file()
+            self._applied = False
+            return True
+
+        all_ok = True
+        for iface in self.interfaces:
+            v4_ok = self._restore_family_dns(iface, family="ipv4", is_dhcp=True, servers=[])
+            v6_ok = self._restore_family_dns(iface, family="ipv6", is_dhcp=True, servers=[])
+            if not (v4_ok and v6_ok):
+                all_ok = False
+                logger.warning("Failed to restore DHCP DNS (%s)", iface)
+
+        self.flush_dns_cache()
+        if all_ok:
+            self._remove_backup_file()
+            self._applied = False
+        return all_ok
+
+    def flush_dns_cache(self) -> bool:
+        """Flush Windows DNS resolver cache."""
+        runner = self._runner if self._custom_runner else None
+        return flush_dns_cache(dry_run=self.dry_run, runner=runner)

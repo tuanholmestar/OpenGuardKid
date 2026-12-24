@@ -59,7 +59,33 @@ function installFetchStub() {
       });
     }
     if (method === 'GET' && path === '/devices') {
-      return jsonResponse({ devices: [{ id: DEVICE, child_id: CHILD, name: 'PC em' }] });
+      return jsonResponse({
+        devices: [
+          {
+            id: DEVICE,
+            child_id: CHILD,
+            name: 'PC em',
+            last_seen_at: new Date().toISOString(),
+            applied_policy_version: activePolicy?.version ?? 0,
+          },
+        ],
+      });
+    }
+    if (method === 'GET' && /^\/devices\/dev-1\/status\?child_id=child-1$/.test(path)) {
+      return jsonResponse({
+        id: DEVICE,
+        name: 'PC em',
+        os: 'Windows 11 x64',
+        online: true,
+        is_locked: false,
+        paused_until: null,
+        lock_message: '',
+        agent_version: 'v1.4.2-win64',
+        last_sync: new Date().toISOString(),
+        last_sync_epoch: Math.floor(Date.now() / 1000),
+        policy_version: activePolicy?.version ?? 0,
+        ip_address: '10.0.2.15',
+      });
     }
     if (method === 'GET' && path === '/audit-logs?page=1&page_size=50') {
       return jsonResponse({ logs: [] });
@@ -266,4 +292,26 @@ test('default mode is mock and still mutates the mock store (seam preserves prod
   assert.ok(res.domain.id.startsWith('dom-'), 'mock mode must use the mock id scheme');
   assert.equal(apiClient.__getMockCustomDomainsForTests(CHILD).length, before.length + 1);
   assert.equal(calls('PATCH').length, 0, 'mock mode must not call the real PATCH endpoint');
+});
+
+test('real mode hydrates device online/offline, active policy version/status, and preserves childId on status poll', async () => {
+  assert.equal(apiClient.isMockMode, false);
+
+  const state = await apiClient.getDashboardState({ fullName: 'Phụ huynh Real' });
+  assert.equal(state.children.length, 1);
+  const child = state.children[0];
+  assert.equal(child.policyMeta.policyId, ACTIVE_POLICY_ID);
+  assert.equal(child.policyMeta.version, 1);
+  assert.equal(child.policyMeta.isActive, true);
+  assert.equal(child.policyMeta.hmacDigest, 'sig');
+
+  assert.equal(child.devices.length, 1);
+  assert.equal(child.devices[0].online, true);
+  assert.equal(child.devices[0].policyVersion, 1);
+
+  const polled = await apiClient.getDeviceStatus(CHILD, DEVICE);
+  assert.equal(polled.id, DEVICE);
+  assert.equal(polled.childId, CHILD);
+  assert.equal(polled.online, true);
+  assert.equal(polled.policyVersion, 1);
 });

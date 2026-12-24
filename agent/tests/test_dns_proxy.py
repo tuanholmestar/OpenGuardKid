@@ -1,18 +1,26 @@
 """Unit & local UDP integration tests for TV1 Local DNS Proxy."""
 
 import asyncio
+import json
 import socket
 import struct
+import subprocess
 
 import pytest
 
 from agent.core.dns_proxy import (
+    DEFAULT_UPSTREAM_DNS,
     DNSPolicyFilter,
     LocalDNSProxy,
     QTYPE_A,
+    WindowsDNSConfigurator,
     build_a_record_response,
     build_dns_query,
+    flush_dns_cache,
+    is_loopback_or_self_upstream,
     parse_dns_query,
+    parse_netsh_dns_output,
+    resolve_safe_upstream,
     sanitize_domain,
 )
 
@@ -118,3 +126,277 @@ async def test_local_dns_proxy_udp_block_safesearch_and_forward():
         assert any(e[0] == "domain_query" and e[1] == "example.com" for e in events)
     finally:
         proxy.stop()
+
+
+@pytest.mark.parametrize(
+    "unsafe_upstream",
+    [
+        "127.0.0.1",
+        "127.0.0.53",
+        "::1",
+        "[::1]",
+        "localhost",
+        "sub.localhost",
+        "0.0.0.0",
+        "::",
+        "::ffff:127.0.0.1",
+        "",
+    ],
+)
+def test_local_dns_proxy_refuses_loopback_and_self_upstream(unsafe_upstream):
+    dns_filter = DNSPolicyFilter()
+    assert is_loopback_or_self_upstream(unsafe_upstream) is True
+
+    with pytest.raises(ValueError, match="loopback/self"):
+        LocalDNSProxy(dns_filter, upstream_host=unsafe_upstream)
+
+    assert resolve_safe_upstream(unsafe_upstream) == DEFAULT_UPSTREAM_DNS
+
+
+def test_local_dns_proxy_refuses_matching_listen_host_and_port():
+    dns_filter = DNSPolicyFilter()
+    with pytest.raises(ValueError, match="loopback/self"):
+        LocalDNSProxy(
+            dns_filter,
+            listen_host="192.168.1.50",
+            listen_port=53,
+            upstream_host="192.168.1.50",
+            upstream_port=53,
+        )
+
+    # Valid external resolver is accepted
+    proxy = LocalDNSProxy(dns_filter, upstream_host="8.8.8.8")
+    assert proxy.upstream_host == "8.8.8.8"
+    assert resolve_safe_upstream("8.8.8.8") == "8.8.8.8"
+
+
+def test_parse_netsh_dns_output_ipv4_ipv6_dhcp_static_and_loopback_guard():
+    dhcp_out = """
+Configuration for interface "Ethernet"
+    DNS servers configured through DHCP:  192.168.1.1
+    Register with which suffix:           Primary only
+"""
+    is_dhcp, servers = parse_netsh_dns_output(dhcp_out, family=4)
+    assert is_dhcp is True
+    assert servers == ["192.168.1.1"]
+
+    static_out = """
+Configuration for interface "Ethernet"
+    Statically Configured DNS Servers:    8.8.8.8
+                                          8.8.4.4
+    Register with which suffix:           Primary only
+"""
+    is_dhcp, servers = parse_netsh_dns_output(static_out, family=4)
+    assert is_dhcp is False
+    assert servers == ["8.8.8.8", "8.8.4.4"]
+
+    v6_static_out = """
+Configuration for interface "Ethernet"
+    Statically Configured DNS Servers:    2001:4860:4860::8888
+                                          2001:4860:4860::8844
+    Register with which suffix:           Primary only
+"""
+    is_dhcp6, servers6 = parse_netsh_dns_output(v6_static_out, family=6)
+    assert is_dhcp6 is False
+    assert servers6 == ["2001:4860:4860::8888", "2001:4860:4860::8844"]
+
+    # If adapter already had only loopback 127.0.0.1, never back up loopback as original DNS
+    loopback_only_out = """
+Configuration for interface "Ethernet"
+    Statically Configured DNS Servers:    127.0.0.1
+    Register with which suffix:           Primary only
+"""
+    is_dhcp_lb, servers_lb = parse_netsh_dns_output(loopback_only_out, family=4)
+    assert is_dhcp_lb is True
+    assert servers_lb == []
+
+
+def test_windows_dns_configurator_backup_enable_and_restore_static_and_dhcp(tmp_path):
+    backup_file = tmp_path / "dns_backup.json"
+    executed = []
+
+    def _runner(cmd):
+        executed.append(cmd)
+        if cmd[:5] == ["netsh", "interface", "ipv4", "show", "dnsservers"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    'Configuration for interface "Ethernet"\n'
+                    "    Statically Configured DNS Servers:    8.8.8.8\n"
+                    "                                          1.1.1.1\n"
+                    "    Register with which suffix:           Primary only\n"
+                ),
+                stderr="",
+            )
+        if cmd[:5] == ["netsh", "interface", "ipv6", "show", "dnsservers"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    'Configuration for interface "Ethernet"\n'
+                    "    DNS servers configured through DHCP:  None\n"
+                ),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cfg = WindowsDNSConfigurator(
+        interface_name="Ethernet",
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+
+    assert cfg.enable_local_dns("127.0.0.1") is True
+    assert backup_file.exists()
+
+    saved = json.loads(backup_file.read_text(encoding="utf-8"))
+    assert saved["local_dns"] == "127.0.0.1"
+    assert saved["adapters"] == [
+        {
+            "interface_name": "Ethernet",
+            "ipv4_dhcp": False,
+            "ipv4_servers": ["8.8.8.8", "1.1.1.1"],
+            "ipv6_dhcp": True,
+            "ipv6_servers": [],
+        }
+    ]
+    assert ["ipconfig", "/flushdns"] in executed
+
+    # Now restore from backup and verify exact static IPv4 + DHCP IPv6 restoration
+    executed.clear()
+    assert cfg.restore_from_backup() is True
+    assert not backup_file.exists()
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "set",
+        "dnsservers",
+        "name=Ethernet",
+        "source=static",
+        "address=8.8.8.8",
+        "register=primary",
+        "validate=no",
+    ] in executed
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "add",
+        "dnsservers",
+        "name=Ethernet",
+        "address=1.1.1.1",
+        "index=2",
+        "validate=no",
+    ] in executed
+    assert [
+        "netsh",
+        "interface",
+        "ipv6",
+        "set",
+        "dnsservers",
+        "name=Ethernet",
+        "source=dhcp",
+    ] in executed
+    assert ["ipconfig", "/flushdns"] in executed
+
+
+def test_windows_dns_configurator_crash_recovery_preserves_original_backup(tmp_path):
+    backup_file = tmp_path / "dns_backup.json"
+    # Simulate an unclean prior crash that left dns_backup.json on disk
+    backup_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local_dns": "127.0.0.1",
+                "adapters": [
+                    {
+                        "interface_name": "Wi-Fi",
+                        "ipv4_dhcp": True,
+                        "ipv4_servers": ["192.168.1.1"],
+                        "ipv6_dhcp": True,
+                        "ipv6_servers": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    executed = []
+
+    def _runner(cmd):
+        executed.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cfg = WindowsDNSConfigurator(
+        interface_name="Wi-Fi",
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+
+    assert cfg.has_stale_backup() is True
+    # Calling backup_current_dns must NOT overwrite existing pre-crash backup
+    preserved = cfg.backup_current_dns()
+    assert len(preserved) == 1
+    assert preserved[0].ipv4_dhcp is True
+    assert preserved[0].ipv4_servers == ["192.168.1.1"]
+
+    # Crash recovery restores original DHCP DNS and cleans up backup file
+    assert cfg.recover_from_stale_backup() is True
+    assert cfg.has_stale_backup() is False
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "set",
+        "dnsservers",
+        "name=Wi-Fi",
+        "source=dhcp",
+    ] in executed
+    assert ["ipconfig", "/flushdns"] in executed
+
+
+def test_windows_dns_configurator_corrupted_backup_falls_back_to_dhcp(tmp_path):
+    backup_file = tmp_path / "dns_backup.json"
+    backup_file.write_text("{corrupt-json", encoding="utf-8")
+
+    executed = []
+
+    def _runner(cmd):
+        executed.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cfg = WindowsDNSConfigurator(
+        interface_name="Ethernet",
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+
+    assert cfg.recover_from_stale_backup() is True
+    assert not backup_file.exists()
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "set",
+        "dnsservers",
+        "name=Ethernet",
+        "source=dhcp",
+    ] in executed
+
+
+def test_flush_dns_cache_runner_and_test_noop():
+    # Without custom runner under pytest, flush_dns_cache is a safe no-op
+    assert flush_dns_cache() is False
+    assert flush_dns_cache(dry_run=True) is True
+
+    calls = []
+
+    def _runner(cmd):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="Successfully flushed", stderr="")
+
+    assert flush_dns_cache(runner=_runner) is True
+    assert calls == [["ipconfig", "/flushdns"]]

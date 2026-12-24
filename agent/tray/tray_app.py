@@ -1,9 +1,10 @@
-"""Windows System Tray UI and toast notification manager for OpenGuard Kids Agent."""
+"""Windows System Tray UI, reason-input dialogs, warning tracker, and toast notifications."""
 
+import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from agent.core.logging import get_logger
 
@@ -16,6 +17,221 @@ try:
     HAS_PYSTRAY = True
 except ImportError:
     HAS_PYSTRAY = False
+
+
+WARNING_THRESHOLDS: Tuple[int, ...] = (10, 5, 1)
+
+REQUEST_DIALOG_CONFIG: Dict[str, Dict[str, str]] = {
+    "extra_time": {
+        "title": "Xin thêm giờ",
+        "heading": "Em muốn xin thêm 15 phút sử dụng máy.",
+        "placeholder": "Ví dụ: em còn làm bài tập máy tính...",
+        "default_value": "15m",
+        "default_reason": "Xin thêm 15 phút để hoàn thành bài học",
+    },
+    "false_positive": {
+        "title": "Báo trang bị chặn nhầm",
+        "heading": "Em nghĩ trang web hoặc ứng dụng này bị chặn nhầm.",
+        "placeholder": "Ví dụ: trang giáo dục môn tiếng Việt...",
+        "default_value": "app_or_domain",
+        "default_reason": "Báo chặn nhầm từ máy trẻ em",
+    },
+}
+
+PRIVACY_SUMMARY_TEXT = (
+    "Ứng dụng này ghi nhận:\n"
+    "- Thời lượng sử dụng từng ứng dụng (phút)\n"
+    "- Tên ứng dụng đang dùng\n"
+    "- Tên miền cơ bản khi truy cập web (ví dụ: truonghoc.edu.vn)\n"
+    "- Thời điểm bắt đầu và kết thúc\n\n"
+    "Ứng dụng này KHÔNG:\n"
+    "- Chụp ảnh màn hình hay ghi phím gõ\n"
+    "- Ghi âm giọng nói hay bật camera\n"
+    "- Lưu đường dẫn URL đầy đủ hoặc nội dung tin nhắn/tài liệu\n\n"
+    "Các trang giáo dục (*.edu.vn), tổng đài 111 (tongdai111.vn) và\n"
+    "dịch vụ khẩn cấp luôn được phép truy cập."
+)
+
+
+class WarningTracker:
+    """Tracks remaining-time warning thresholds (10, 5, 1 min) with auto-reset on bonus time."""
+
+    def __init__(self, thresholds: Optional[Iterable[int]] = None) -> None:
+        raw = list(thresholds) if thresholds is not None else list(WARNING_THRESHOLDS)
+        self.thresholds: Tuple[int, ...] = tuple(sorted((int(t) for t in raw if int(t) > 0), reverse=True))
+        self._warned: set[int] = set()
+        self._last_remaining: Optional[int] = None
+
+    def check(self, remaining_minutes: int) -> List[int]:
+        """Return warning thresholds crossed for the first time at `remaining_minutes`.
+
+        If remaining time increases (e.g., parent granted bonus minutes), any previously
+        fired thresholds at or below the new remaining time are cleared so they can
+        trigger again as time counts back down.
+        """
+        remaining = int(remaining_minutes)
+        if self._last_remaining is not None and remaining > self._last_remaining:
+            self._warned = {t for t in self._warned if t > remaining}
+
+        self._last_remaining = remaining
+        if remaining <= 0:
+            return []
+
+        newly_triggered: List[int] = []
+        for threshold in self.thresholds:
+            if remaining <= threshold and threshold not in self._warned:
+                self._warned.add(threshold)
+                newly_triggered.append(threshold)
+        return newly_triggered
+
+    def reset(self) -> None:
+        """Clear all recorded warning states."""
+        self._warned.clear()
+        self._last_remaining = None
+
+    @property
+    def warned_thresholds(self) -> frozenset[int]:
+        return frozenset(self._warned)
+
+    @property
+    def last_remaining(self) -> Optional[int]:
+        return self._last_remaining
+
+
+def validate_request_reason(
+    raw_reason: Optional[str],
+    *,
+    placeholder: str = "",
+    max_length: int = 500,
+) -> Tuple[bool, str, Optional[str]]:
+    """Validate child access-request reason text (non-empty, non-placeholder, bounded length)."""
+    cleaned = (raw_reason or "").strip()
+    if not cleaned or (placeholder and cleaned.lower() == placeholder.strip().lower()):
+        return False, "", "Vui lòng nhập lý do trước khi gửi."
+    if len(cleaned) > max_length:
+        return False, "", f"Lý do không được vượt quá {max_length} ký tự."
+    return True, cleaned, None
+
+
+def prompt_request_reason(
+    request_type: str,
+    *,
+    headless: Optional[bool] = None,
+) -> Optional[Tuple[str, str]]:
+    """Prompt the user via Tkinter for a non-empty reason (with safe headless fallback).
+
+    Returns `(requested_value, reason)` on submit, or `None` if the user cancelled.
+    """
+    if request_type not in REQUEST_DIALOG_CONFIG:
+        raise ValueError(f"Unsupported request_type: {request_type}")
+
+    cfg = REQUEST_DIALOG_CONFIG[request_type]
+    is_headless = headless if headless is not None else bool(os.getenv("PYTEST_CURRENT_TEST"))
+    if is_headless:
+        return cfg["default_value"], cfg["default_reason"]
+
+    try:
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+
+        root = tk.Tk()
+    except Exception as error:
+        logger.info("Tkinter dialog unavailable (%s); using headless default reason", error)
+        return cfg["default_value"], cfg["default_reason"]
+
+    result: Dict[str, Optional[Tuple[str, str]]] = {"value": None}
+    placeholder = cfg["placeholder"]
+
+    try:
+        root.title(f"OpenGuard Kids — {cfg['title']}")
+        root.resizable(False, False)
+        root.configure(bg="#eef6ff")
+
+        frame = ttk.Frame(root, padding=20)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            frame,
+            text=cfg["heading"],
+            font=("Segoe UI", 11, "bold"),
+        ).pack(anchor="w", pady=(0, 10))
+
+        target_entry = None
+        if request_type == "false_positive":
+            ttk.Label(
+                frame,
+                text="Tên miền hoặc ứng dụng (tùy chọn):",
+                font=("Segoe UI", 10),
+            ).pack(anchor="w")
+            target_entry = ttk.Entry(frame, width=42, font=("Segoe UI", 10))
+            target_entry.pack(fill=tk.X, pady=(4, 10))
+
+        ttk.Label(
+            frame,
+            text="Lý do (bắt buộc):",
+            font=("Segoe UI", 10),
+        ).pack(anchor="w")
+
+        reason_entry = tk.Text(frame, width=42, height=4, font=("Segoe UI", 10))
+        reason_entry.pack(fill=tk.X, pady=(4, 4))
+        reason_entry.insert("1.0", placeholder)
+        reason_entry.configure(fg="#666666")
+
+        def _on_focus_in(_event) -> None:
+            if reason_entry.get("1.0", "end-1c") == placeholder:
+                reason_entry.delete("1.0", tk.END)
+                reason_entry.configure(fg="#000000")
+
+        def _on_focus_out(_event) -> None:
+            if not reason_entry.get("1.0", "end-1c").strip():
+                reason_entry.insert("1.0", placeholder)
+                reason_entry.configure(fg="#666666")
+
+        reason_entry.bind("<FocusIn>", _on_focus_in)
+        reason_entry.bind("<FocusOut>", _on_focus_out)
+
+        button_frame = ttk.Frame(frame)
+        button_frame.pack(anchor="e", pady=(12, 0))
+
+        def _on_submit() -> None:
+            raw_reason = reason_entry.get("1.0", "end-1c")
+            valid, cleaned_reason, err_msg = validate_request_reason(
+                raw_reason,
+                placeholder=placeholder,
+            )
+            if not valid:
+                messagebox.showwarning(
+                    "Chưa nhập lý do",
+                    err_msg or "Vui lòng nhập lý do trước khi gửi.",
+                    parent=root,
+                )
+                return
+
+            requested_value = cfg["default_value"]
+            if target_entry is not None:
+                entered_target = target_entry.get().strip()
+                if entered_target:
+                    requested_value = entered_target
+
+            result["value"] = (requested_value, cleaned_reason)
+            root.destroy()
+
+        ttk.Button(button_frame, text="Gửi yêu cầu", command=_on_submit).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(button_frame, text="Đóng", command=root.destroy).pack(side=tk.RIGHT)
+
+        reason_entry.focus_set()
+        root.mainloop()
+    except Exception as error:
+        logger.warning("Failed to render Tkinter request dialog: %s", error)
+        try:
+            root.destroy()
+        except Exception:
+            pass
+        return cfg["default_value"], cfg["default_reason"]
+
+    return result["value"]
 
 
 @dataclass(frozen=True)
@@ -157,11 +373,15 @@ class AgentTrayApp:
         on_report_false_positive: Optional[Callable[[str, str], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
         dispatcher: Optional[NotificationDispatcher] = None,
+        reason_prompt: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None,
+        warning_tracker: Optional[WarningTracker] = None,
     ):
         self.status_provider = status_provider
         self.on_request_extra_time = on_request_extra_time
         self.on_report_false_positive = on_report_false_positive
         self.on_quit = on_quit
+        self._reason_prompt = reason_prompt
+        self.warning_tracker = warning_tracker or WarningTracker()
         self._icon = None
         self._thread: Optional[threading.Thread] = None
         self.dispatcher = dispatcher or NotificationDispatcher(sink=self._tray_notify)
@@ -172,6 +392,13 @@ class AgentTrayApp:
                 self._icon.notify(message, title)
             except Exception as error:
                 logger.debug("Tray balloon notify unavailable: %s", error)
+
+    def check_and_notify_warnings(self, remaining_minutes: int) -> List[int]:
+        """Evaluate warning thresholds (10/5/1 min) and dispatch notifications once per cycle."""
+        newly = self.warning_tracker.check(remaining_minutes)
+        for threshold in newly:
+            self.dispatcher.notify_warning(threshold)
+        return newly
 
     def start(self) -> bool:
         """Start the Windows System Tray icon in a background daemon thread."""
@@ -188,6 +415,7 @@ class AgentTrayApp:
             ),
             pystray.MenuItem("Xin thêm 15 phút", self._handle_extra_time),
             pystray.MenuItem("Báo chặn nhầm", self._handle_false_positive),
+            pystray.MenuItem("Ứng dụng này ghi nhận gì?", self._show_privacy_dialog),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Ẩn biểu tượng khay", self._handle_quit),
         )
@@ -223,21 +451,64 @@ class AgentTrayApp:
         except Exception:
             print("\n--- OpenGuard Kids Status ---\n" + summary + "\n")
 
-    def _handle_extra_time(self, _icon=None, _item=None) -> None:
-        if self.on_request_extra_time:
-            self.on_request_extra_time("15m", "Xin thêm 15 phút để hoàn thành bài học")
-            self.dispatcher.notify(
-                "OpenGuard Kids",
-                "Đã gửi yêu cầu xin thêm 15 phút tới phụ huynh.",
+    def _show_privacy_dialog(self, _icon=None, _item=None) -> None:
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            print("\n--- OpenGuard Kids Privacy ---\n" + PRIVACY_SUMMARY_TEXT + "\n")
+            return
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo("OpenGuard Kids — Minh bạch dữ liệu", PRIVACY_SUMMARY_TEXT)
+            root.destroy()
+        except Exception:
+            print("\n--- OpenGuard Kids Privacy ---\n" + PRIVACY_SUMMARY_TEXT + "\n")
+
+    def _collect_request_input(self, request_type: str) -> Optional[Tuple[str, str]]:
+        cfg = REQUEST_DIALOG_CONFIG[request_type]
+        if self._reason_prompt is not None:
+            prompted = self._reason_prompt(request_type)
+            if prompted is None:
+                return None
+            raw_value, raw_reason = prompted
+            valid, cleaned_reason, _err = validate_request_reason(
+                raw_reason,
+                placeholder=cfg["placeholder"],
             )
+            if not valid:
+                return None
+            requested_value = (raw_value or "").strip() or cfg["default_value"]
+            return requested_value, cleaned_reason
+
+        return prompt_request_reason(request_type)
+
+    def _handle_extra_time(self, _icon=None, _item=None) -> None:
+        if not self.on_request_extra_time:
+            return
+        collected = self._collect_request_input("extra_time")
+        if collected is None:
+            return
+        requested_value, reason = collected
+        self.on_request_extra_time(requested_value, reason)
+        self.dispatcher.notify(
+            "OpenGuard Kids",
+            "Đã gửi yêu cầu xin thêm 15 phút tới phụ huynh.",
+        )
 
     def _handle_false_positive(self, _icon=None, _item=None) -> None:
-        if self.on_report_false_positive:
-            self.on_report_false_positive("app_or_domain", "Báo chặn nhầm từ máy trẻ em")
-            self.dispatcher.notify(
-                "OpenGuard Kids",
-                "Đã gửi báo cáo chặn nhầm tới phụ huynh.",
-            )
+        if not self.on_report_false_positive:
+            return
+        collected = self._collect_request_input("false_positive")
+        if collected is None:
+            return
+        requested_value, reason = collected
+        self.on_report_false_positive(requested_value, reason)
+        self.dispatcher.notify(
+            "OpenGuard Kids",
+            "Đã gửi báo cáo chặn nhầm tới phụ huynh.",
+        )
 
     def _handle_quit(self, _icon=None, _item=None) -> None:
         self.stop()

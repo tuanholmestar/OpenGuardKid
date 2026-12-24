@@ -72,8 +72,10 @@ def verify_and_parse_agent_policy(
     config: AgentConfig,
     *,
     default_timezone: Optional[str] = None,
+    current_policy_version: Optional[int] = None,
+    expected_child_id: Optional[str] = None,
 ) -> PolicySyncResult:
-    """Verify checksum/signature of GET /api/agent/policy response and parse AgentPolicy."""
+    """Verify checksum/signature, anti-replay version, and child binding of /api/agent/policy."""
     if not isinstance(response_data, dict) or not isinstance(response_data.get("policy"), dict):
         return PolicySyncResult(
             success=False,
@@ -85,7 +87,13 @@ def verify_and_parse_agent_policy(
     signature = response_data.get("signature")
     signature_algorithm = response_data.get("signature_algorithm")
     key_id = response_data.get("key_id")
-    policy_version = int(response_data.get("policy_version", policy_data.get("version", 0)) or 0)
+    envelope_version_raw = response_data.get("policy_version")
+    body_version_raw = policy_data.get("version")
+    policy_version = int(
+        envelope_version_raw
+        if envelope_version_raw is not None
+        else (body_version_raw if body_version_raw is not None else 0)
+    )
 
     signature_verified = False
 
@@ -134,8 +142,39 @@ def verify_and_parse_agent_policy(
         logger.error("Failed to parse backend policy: %s", error)
         return PolicySyncResult(success=False, error=f"Invalid policy schema: {error}")
 
+    if envelope_version_raw is not None and body_version_raw is not None:
+        if int(envelope_version_raw) != int(body_version_raw):
+            msg = (
+                f"Policy version mismatch: envelope reports v{int(envelope_version_raw)} "
+                f"but signed policy body has v{int(body_version_raw)}"
+            )
+            logger.error(msg)
+            return PolicySyncResult(success=False, error=msg)
+
+    effective_version = parsed.version if body_version_raw is not None else policy_version
+
+    # Anti-replay protection: reject validly-signed older policy versions.
+    if current_policy_version is not None and effective_version < int(current_policy_version):
+        msg = (
+            f"Policy replay rejected: incoming version {effective_version} is older than "
+            f"current active version {int(current_policy_version)}"
+        )
+        logger.error(msg)
+        return PolicySyncResult(success=False, error=msg)
+
+    # Cross-child policy binding: reject policy belonging to another child.
+    resolved_expected_child = (expected_child_id or config.child_id or "").strip() or None
+    incoming_child = (parsed.child_id or "").strip() or None
+    if resolved_expected_child and incoming_child and incoming_child != resolved_expected_child:
+        msg = (
+            f"Cross-child policy rejected: policy child_id '{incoming_child}' does not match "
+            f"paired child_id '{resolved_expected_child}'"
+        )
+        logger.error(msg)
+        return PolicySyncResult(success=False, error=msg)
+
     integrity = {
-        "policy_version": policy_version,
+        "policy_version": effective_version,
         "checksum": checksum,
         "signature": signature,
         "signature_algorithm": signature_algorithm,
@@ -145,7 +184,7 @@ def verify_and_parse_agent_policy(
     return PolicySyncResult(
         success=True,
         policy=parsed,
-        policy_version=policy_version or parsed.version,
+        policy_version=effective_version,
         integrity=integrity,
         signature_verified=signature_verified,
     )
@@ -157,6 +196,8 @@ async def fetch_active_policy(
     device_token: str,
     *,
     default_timezone: Optional[str] = None,
+    current_policy_version: Optional[int] = None,
+    expected_child_id: Optional[str] = None,
 ) -> PolicySyncResult:
     """Download active policy from GET /api/agent/policy and verify its integrity."""
     if not device_token:
@@ -189,4 +230,6 @@ async def fetch_active_policy(
         response,
         config,
         default_timezone=default_timezone,
+        current_policy_version=current_policy_version,
+        expected_child_id=expected_child_id,
     )

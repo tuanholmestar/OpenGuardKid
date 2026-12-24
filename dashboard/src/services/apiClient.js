@@ -118,12 +118,23 @@ function normalizeUser(user) {
   };
 }
 
+function formatSyncTime(raw) {
+  if (!raw || raw === 'Chưa đồng bộ' || raw === 'Vừa xong' || raw === 'Vừa ghép nối') {
+    return raw || 'Chưa đồng bộ';
+  }
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return String(raw);
+  return new Date(ms).toLocaleString('vi-VN');
+}
+
 function normalizeDevice(d) {
   const lastSeenMs = d.last_seen_at ? Date.parse(d.last_seen_at) : 0;
+  const lastSyncMs = d.last_sync ? Date.parse(d.last_sync) : 0;
+  const effectiveSeenMs = lastSeenMs || (Number.isFinite(lastSyncMs) ? lastSyncMs : 0);
   const isOnline =
     typeof d.online === 'boolean'
       ? d.online
-      : lastSeenMs > 0 && Date.now() - lastSeenMs < 5 * 60 * 1000;
+      : effectiveSeenMs > 0 && Date.now() - effectiveSeenMs < 5 * 60 * 1000;
   return {
     id: d.id,
     childId: d.child_id,
@@ -134,8 +145,8 @@ function normalizeDevice(d) {
     pausedUntil: d.paused_until || null,
     lockMessage: d.lock_message || '',
     agentVersion: d.agent_version || 'unknown',
-    lastSync: d.last_sync || d.last_seen_at || 'Chưa đồng bộ',
-    lastSyncEpoch: d.last_sync_epoch || (lastSeenMs ? Math.floor(lastSeenMs / 1000) : 0),
+    lastSync: formatSyncTime(d.last_sync || d.last_seen_at || 'Chưa đồng bộ'),
+    lastSyncEpoch: d.last_sync_epoch || (effectiveSeenMs ? Math.floor(effectiveSeenMs / 1000) : 0),
     policyVersion: d.policy_version ?? d.applied_policy_version ?? 0,
     ipAddress: d.ip_address || '—',
   };
@@ -347,6 +358,9 @@ async function hydrateDashboardStateReal(sessionUser) {
         },
         policyMeta: {
           policyId: pol?.id || 'Chưa kích hoạt',
+          version: activePolRes?.policy_version ?? pol?.version ?? null,
+          isActive: Boolean(pol && (pol.is_active ?? true)),
+          policyName: pol?.name || '',
           updatedAt: pol?.created_at || '—',
           hmacDigest: activePolRes?.hmac_signature || '',
           algorithm: 'Ed25519 / HMAC-SHA256',
@@ -565,6 +579,50 @@ function pushAudit(actor, oldValue, newValue, ip = '192.168.1.10') {
 
 function cloneState() {
   return structuredClone(mockStore);
+}
+
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+export function sanitizeCsvCell(value) {
+  const raw = value == null ? '' : String(value);
+  if (CSV_FORMULA_PREFIX_RE.test(raw) || CSV_FORMULA_PREFIX_RE.test(raw.trimStart())) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+export function formatCsvCell(value) {
+  const safe = sanitizeCsvCell(value);
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function buildReportCsv(child) {
+  if (!child) {
+    throw new ApiError('Chưa có dữ liệu báo cáo để xuất CSV.', 404);
+  }
+  const report = child.report || {};
+  const dailyUsage = Array.isArray(report.dailyUsage) ? report.dailyUsage : [];
+  const topApps = Array.isArray(report.topApps) ? report.topApps : [];
+  const topDomains = Array.isArray(report.topDomains) ? report.topDomains : [];
+
+  const rows = [
+    ['OpenGuardKid - Bao cao su dung minh bach (NT2)'],
+    ['Ho so tre', child.name],
+    [],
+    ['Ngay', 'Thoi gian su dung (phut)', 'Han muc (phut)'],
+    ...dailyUsage.map((d) => [d.day, d.minutes, d.limit]),
+    [],
+    ['Top Ung dung', 'Nhom', 'Phut'],
+    ...topApps.map((a) => [a.name, a.group, a.minutes]),
+    [],
+    ['Top Ten mien cap 2 (NT2)', 'Nhom', 'Phut'],
+    ...topDomains.map((dom) => [dom.domain, dom.category, dom.minutes]),
+  ];
+
+  return (
+    '\uFEFF' +
+    rows.map((r) => r.map((v) => formatCsvCell(v)).join(',')).join('\n')
+  );
 }
 
 function buildMinimalPdf(lines) {
@@ -848,7 +906,7 @@ export const apiClient = {
   },
 
   async getDashboardState(sessionUser = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       return hydrateDashboardStateReal(sessionUser);
     }
     await delay(80);
@@ -856,11 +914,11 @@ export const apiClient = {
   },
 
   async getDeviceStatus(childId, deviceId) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const d = await request(
         `/devices/${encodeURIComponent(deviceId)}/status?child_id=${encodeURIComponent(childId)}`
       );
-      return normalizeDevice(d);
+      return normalizeDevice({ ...d, child_id: d.child_id || childId });
     }
     await delay(60);
     const { device } = findChildAndDevice(childId, deviceId);
@@ -1583,12 +1641,13 @@ export const apiClient = {
   },
 
   async getPolicy(childId, deviceId) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const res = await request(`/children/${encodeURIComponent(childId)}/policies/active`);
       const pol = res.policy || {};
       return {
         policy_id: pol.id,
         policy_version: res.policy_version ?? pol.version,
+        is_active: Boolean(pol.is_active ?? true),
         updated_at: pol.created_at,
         hmac_digest: res.hmac_signature || '',
         weekday_limit_min: pol.weekday_limit_min,
@@ -1650,24 +1709,9 @@ export const apiClient = {
   },
 
   async exportReportCsv(childId, childSnapshot = null) {
-    const child = childSnapshot || (USE_MOCK ? findChild(childId) : null);
+    const child = childSnapshot || (isMockModeActive() ? findChild(childId) : null);
     if (!child) throw new ApiError('Chưa có dữ liệu báo cáo để xuất CSV.', 404);
-    const rows = [
-      ['OpenGuardKid - Bao cao su dung minh bach (NT2)'],
-      ['Ho so tre', child.name],
-      [],
-      ['Ngay', 'Thoi gian su dung (phut)', 'Han muc (phut)'],
-      ...child.report.dailyUsage.map((d) => [d.day, d.minutes, d.limit]),
-      [],
-      ['Top Ung dung', 'Nhom', 'Phut'],
-      ...child.report.topApps.map((a) => [a.name, a.group, a.minutes]),
-      [],
-      ['Top Ten mien cap 2 (NT2)', 'Nhom', 'Phut'],
-      ...child.report.topDomains.map((dom) => [dom.domain, dom.category, dom.minutes]),
-    ];
-    const csv =
-      '\uFEFF' +
-      rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = buildReportCsv(child);
     triggerDownload(
       new Blob([csv], { type: 'text/csv;charset=utf-8' }),
       `ogk-report-${child.id}.csv`

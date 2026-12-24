@@ -55,6 +55,8 @@ export default function Layout({
   const [pairingFeedback, setPairingFeedback] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const isMockMode = apiClient.isMockMode;
+
   useEffect(() => {
     if (pairingModal?.open) {
       setPairChildId(pairingModal.childId || activeChild?.id || state.children[0]?.id || '');
@@ -219,9 +221,20 @@ export default function Layout({
 
         <div className="p-4 border-t border-slate-200 bg-slate-50/70 space-y-3">
           <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-slate-600 space-y-1.5">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span>Cam kết NT1 – NT6</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>Cam kết NT1 – NT6</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  isMockMode
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                {isMockMode ? 'Mock Mode' : 'Live Server'}
+              </span>
             </div>
             <p className="leading-relaxed">
               Không theo dõi lén, không lưu URL chi tiết hay chụp màn hình. Mọi thay đổi đều minh bạch với trẻ.
@@ -316,9 +329,50 @@ export default function Layout({
                   )}
                 </select>
               </div>
+
+              {activeDevice && (
+                <span
+                  title={`Trạng thái thiết bị ${activeDevice.name} · Policy v${activeDevice.policyVersion}`}
+                  className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border shrink-0 ${
+                    activeDevice.online
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      activeDevice.online ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    }`}
+                  />
+                  {activeDevice.online ? 'Online' : 'Offline'}
+                  <span className="font-mono text-[11px] opacity-80">
+                    · v{activeDevice.policyVersion}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <span
+                title={
+                  isMockMode
+                    ? 'Dashboard đang chạy chế độ giả lập (VITE_USE_MOCK=true)'
+                    : 'Dashboard đang kết nối Backend thật OGK-Server (VITE_USE_MOCK=false)'
+                }
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border shrink-0 ${
+                  isMockMode
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isMockMode ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
+                  }`}
+                />
+                {isMockMode ? 'Mock Mode' : 'Live Server'}
+              </span>
+
               <button
                 type="button"
                 disabled={state.children.length === 0}

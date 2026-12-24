@@ -1,0 +1,11 @@
+{
+  "name": "openguard-multiagent",
+  "displayName": "OpenGuard Kids Multi-Agent Team",
+  "version": "1.0.0",
+  "description": "Workspace multi-agent team for OpenGuard Kids with dedicated TV1 Windows Agent, TV2 Backend & Security, TV3 Dashboard UI, and QA Integrator subagents plus orchestration rules and workflow skill.",
+  "suggestedPrompts": [
+    "Tạo brief hỏi cố vấn Claude về thiết kế hoặc xử lý xung đột mới nhất trong dự án",
+    "Điều phối TV1, TV2 và TV3 triển khai theo chỉ đạo của cố vấn rồi cho QA kiểm thử",
+    "Chạy kiểm thử tích hợp toàn bộ Agent, Backend và Dashboard có giới hạn token"
+  ]
+}
