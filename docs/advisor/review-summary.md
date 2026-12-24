@@ -10,13 +10,13 @@
 
 | Hạng mục | Trạng thái | Bằng chứng kỹ thuật & Test đã bổ sung |
 | :--- | :---: | :--- |
-| **P0 #1 — Anti-replay & `run-demo.ps1` chạy 2 lần** | ✅ PASS | `backend/tests/test_security_negative.py` (`test_seed_demo_cli_double_run_...`, `test_run_demo_ps1_dry_run_twice_...`) + chạy thực tế `run-demo.ps1 -DryRun` **2 lần liên tiếp trên bản clone sạch**: giữ nguyên `POLICY_ED25519_PUBLIC_KEY_B64`, `child_id=child-demo-be-minh`, `policy_version` không giảm (`v1 -> v1`, `v3 -> v3`, `v3 inactive -> v4`). |
+| **P0 #1 — Anti-replay & `run-demo.ps1` chạy thật 2 lần (không `-DryRun`)** | ✅ PASS | Clone sạch → tạo `.venv` mới → cài dependencies → chạy **thật** `backend/scripts/run-demo.ps1 -Port 8010` **2 lần liên tiếp** + đăng nhập live `POST /auth/login` (`parent@openguardkid.com`): `child_id=child-demo-be-minh`, `policy_version=1->1`, `pubkey_identical=True` (`PubKeyLen=182`). |
 | **P0 #2 — Không ghi đè `dns_backup.json` bằng `127.0.0.1`** | ✅ PASS | `agent/core/dns_proxy.py`: `_save_backup(..., overwrite=False)` từ chối ghi đè backup hợp lệ đang tồn tại, lọc bỏ loopback (`127.0.0.1`/`::1`/`localhost`), `recover_from_stale_backup()` giữ cache DNS gốc khi `enable_local_dns()` chạy lại ngay sau crash. Đã test trong `agent/tests/test_dns_proxy.py` (`test_crash_restart_recover_and_reenable_never_overwrites_backup_with_loopback`). |
-| **P0 #3 — Khôi phục DNS sau reboot** | ✅ Sẵn sàng | `agent/main.py` gọi `recover_from_stale_backup()` khi Agent khởi động lại; nếu Agent không tự chạy sau reboot, kịch bản demo ghi rõ chạy tay `agent/scripts/restore-dns.ps1` (quyền Admin). |
+| **P0 #3 — Khôi phục DNS sau reboot** | ⏳ Chờ test trên VM | `agent/main.py` gọi `recover_from_stale_backup()` khi Agent khởi động lại; nếu Agent không tự chạy sau reboot, chạy tay `agent/scripts/restore-dns.ps1` (quyền Admin). Chỉ đổi sang PASS sau khi kill Agent + reboot VM thật và xác nhận mạng trở lại. |
 | **Policy: cùng version khác nội dung / `child_id`+`version` trong chữ ký / verify lại cache sau reboot** | ✅ PASS | `agent/service/policy_sync.py`: từ chối cùng `policy_version` nhưng khác `checksum` (constant-time compare). `agent/tests/test_crypto.py`: chứng minh sửa `child_id` hoặc `version` đều làm sai chữ ký Ed25519 dù tính lại SHA-256. `agent/service/agent_service.py` + `event_store.py`: lưu bền `policy_version`, verify lại checksum + chữ ký Ed25519 khi đọc cache sau reboot (fail-closed + ghi event `cached_policy_tampered` nếu file SQLite bị sửa). |
 | **CSRF: tự duyệt toàn bộ `app.routes`** | ✅ PASS | `backend/tests/test_security_negative.py::test_exhaustive_fastapi_route_introspection_csrf_and_origin_audit`: duyệt tự động toàn bộ `POST/PUT/PATCH/DELETE` trên `backend.app.main:app`, kiểm tra đủ **13/13** route phụ huynh có `require_csrf` + trả `403` khi thiếu `X-CSRF-Token` hoặc sai `Origin` (**0 route bị sót**). |
-| **ACL bảo vệ `dns_backup.json`, cache & scripts** | ✅ PASS | Tạo `agent/scripts/harden-acl.ps1` dùng `icacls` với SID chuẩn không phụ thuộc ngôn ngữ (`SYSTEM` Full, `Administrators` Full, `Users` Read-only `RX` hoặc `-NoUsersRead`), hỗ trợ `-DryRun` và `-Revert` (đã test AST & dry-run). |
-| **Quét secret toàn bộ Git history** | ✅ PASS | `git log --all --name-only` lọc `.env`/`.pem`/`.key`/`.db`/`.sqlite*`: chỉ có 3 file mẫu `.env.example`, **0 file secret/DB thật**. `git log --all -S "BEGIN PRIVATE KEY"` & `"BEGIN ENCRYPTED PRIVATE KEY"`: **0 commit khớp**. |
+| **ACL bảo vệ `dns_backup.json`, cache & scripts** | ⏳ Chờ test thật trên VM | Đã tạo `agent/scripts/harden-acl.ps1` (test AST & `-DryRun` OK). Cần áp ACL thật trên VM trước khi chụp snapshot `demo-ready` để xác nhận Agent vẫn ghi được SQLite còn tài khoản trẻ không sửa file/không đọc được token (dùng `-NoUsersRead` nếu cần). |
+| **Quét secret toàn bộ Git history (PEM + Base64)** | ✅ PASS | `git log --all --name-only`: chỉ có 3 file mẫu `.env.example`, **0 file secret/DB thật**. `git log --all -S "BEGIN PRIVATE KEY"` & `"BEGIN ENCRYPTED PRIVATE KEY"`: **0 commit**. `git log --all --no-textconv --oneline -G"PRIVATE_KEY[A-Z0-9_]*.{0,5}[A-Za-z0-9+/]{43}="` & `-S"LS0tLS1CRUdJTiBQUklWQVRF"`: **0 commit (rỗng)**. |
 
 ---
 
@@ -39,7 +39,10 @@
 
 ---
 
-## 3. Bước tiếp theo trên VirtualBox VM (Tổng duyệt 3 lượt từ Snapshot)
-- **Không dùng `-BindAll`** khi demo: chạy `backend\scripts\run-demo.ps1` trên `127.0.0.1:8000` + bật `VBoxManage modifyvm "<TenVM>" --nat-localhostreachable1 on`.
-- Chốt tài khoản trẻ trên VM, chạy `agent\scripts\harden-acl.ps1` và `agent\scripts\vm-dns-hardening.ps1` (khởi động lại trình duyệt sau khi tắt DoH, kiểm tra `Get-DnsClientServerAddress` không còn DNS đi vòng).
-- Kiểm chứng screen-time (`active`/`idle`/`lock`), ngắt mạng VM rồi nối lại (event không trùng), kill Agent + reboot + chạy `restore-dns.ps1`, tổng duyệt 3 lần liên tiếp từ snapshot và quay video dự phòng.
+## 3. Thứ tự tổng duyệt trên VirtualBox VM (theo chốt GO của cố vấn)
+
+1. Tạo snapshot **`clean`** trên VM trước khi cài gì; trên máy host chạy `VBoxManage modifyvm "<TenVM>" --nat-localhostreachable1 on` và chạy Backend bằng `backend\scripts\run-demo.ps1` (trên `127.0.0.1:8000`, **không dùng `-BindAll`**).
+2. Cài Agent trên VM (`git clone -b develop`), chốt tài khoản trẻ, áp `agent\scripts\harden-acl.ps1` (kiểm tra Agent vẫn ghi được event/policy, tài khoản trẻ không sửa file & không đọc được token — dùng `-NoUsersRead` nếu cần), chạy `agent\scripts\vm-dns-hardening.ps1` (khởi động lại trình duyệt sau khi tắt DoH, kiểm tra `Get-DnsClientServerAddress`), rồi pairing.
+3. **Thử P0 #3 đầu tiên:** kill Agent khi DNS đang là `127.0.0.1` → reboot VM → chạy `agent\scripts\restore-dns.ps1` → xác nhận mạng trở lại bình thường (chuyển P0 #3 sang PASS).
+4. Tạo snapshot **`demo-ready`**.
+5. Tổng duyệt **3 lượt liên tiếp** từ snapshot `demo-ready` không lỗi (screen-time `active`/`idle`/`lock`, chặn domain & đổi tên `.exe`, ngắt/nối mạng VM không trùng event) và quay 1 video dự phòng.
