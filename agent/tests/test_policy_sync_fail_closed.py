@@ -446,3 +446,227 @@ async def test_agent_service_rejects_replay_and_cross_child_and_flushes_dns_on_u
         assert len(flush_calls) == 2
     finally:
         store.close()
+
+
+def test_same_version_equivocation_rejected_while_identical_checksum_is_idempotent():
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+
+    active_v3 = _signed_response(
+        private_key,
+        _policy(version=3, weekday_limit_min=90, blocked_domains=["a.com"]),
+    )
+    identical_v3 = _signed_response(
+        private_key,
+        _policy(version=3, weekday_limit_min=90, blocked_domains=["a.com"]),
+    )
+    # Different content signed validly under the SAME policy_version=3
+    equivocated_v3 = _signed_response(
+        private_key,
+        _policy(version=3, weekday_limit_min=600, blocked_domains=[]),
+    )
+
+    first = verify_and_parse_agent_policy(active_v3, cfg)
+    assert first.success is True
+
+    # Identical version + identical checksum -> allowed (idempotent)
+    same_ok = verify_and_parse_agent_policy(
+        identical_v3,
+        cfg,
+        current_policy_version=3,
+        current_policy_checksum=first.integrity["checksum"],
+    )
+    assert same_ok.success is True
+    assert same_ok.policy_version == 3
+
+    # Same version + different checksum -> REJECTED!
+    swapped = verify_and_parse_agent_policy(
+        equivocated_v3,
+        cfg,
+        current_policy_version=3,
+        current_policy_checksum=first.integrity["checksum"],
+    )
+    assert swapped.success is False
+    assert swapped.policy is None
+    assert "equivocation" in (swapped.error or "").lower()
+    assert "checksum differs" in (swapped.error or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_reboot_persists_policy_version_reverifies_cache_and_rejects_equivocation(tmp_path):
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+    db_file = str(tmp_path / "agent.sqlite3")
+
+    v3_original = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3", weekday_limit_min=90, blocked_domains=["blocked.example"]),
+    )
+    v3_identical = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3", weekday_limit_min=90, blocked_domains=["blocked.example"]),
+    )
+    v3_swapped = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3-swap", weekday_limit_min=999, blocked_domains=[]),
+    )
+    v2_replay = _signed_response(
+        private_key,
+        _policy(version=2, id="pol-v2", weekday_limit_min=300),
+    )
+
+    class _Source:
+        def sample(self):
+            return ActivitySample("active", "chrome.exe", 5)
+
+    # Boot 1: download and persist signed policy v3
+    store1 = EventStore(db_file, device_id="dev-1", child_id="child-1")
+    try:
+        svc1 = AgentService(
+            store=store1,
+            activity_source=_Source(),
+            config=cfg,
+            http_client=_FakeClient(AsyncMock(side_effect=[v3_original])),
+            device_token_provider=lambda: "device-token",
+        )
+        res1 = await svc1.sync_policy_from_backend()
+        assert res1.success is True
+        assert svc1.policy is not None
+        assert svc1.policy.version == 3
+    finally:
+        store1.close()
+
+    # Boot 2 (simulated reboot): loads and cryptographically re-verifies cached v3 from SQLite
+    store2 = EventStore(db_file, device_id="dev-1", child_id="child-1")
+    try:
+        svc2 = AgentService(
+            store=store2,
+            activity_source=_Source(),
+            config=cfg,
+            http_client=_FakeClient(AsyncMock(side_effect=[v3_identical, v3_swapped, v2_replay])),
+            device_token_provider=lambda: "device-token",
+        )
+        assert svc2.policy is not None
+        assert svc2.policy.version == 3
+        assert svc2._current_policy_version() == 3
+        assert svc2.policy.blocked_domains == ("blocked.example",)
+
+        # Idempotent re-fetch of identical v3 succeeds
+        idem = await svc2.sync_policy_from_backend()
+        assert idem.success is True
+
+        # Equivocated v3 (different content, same version 3) is rejected after reboot
+        equiv = await svc2.sync_policy_from_backend()
+        assert equiv.success is False
+        assert "equivocation" in (equiv.error or "").lower()
+        assert svc2.policy.weekday_quota_minutes == 90
+
+        # Replay of older v2 is also rejected after reboot
+        replay = await svc2.sync_policy_from_backend()
+        assert replay.success is False
+        assert "replay" in (replay.error or "").lower()
+        assert svc2.policy.version == 3
+    finally:
+        store2.close()
+
+
+@pytest.mark.asyncio
+async def test_tampered_cached_policy_on_disk_fails_closed_logs_event_and_keeps_version(tmp_path):
+    import json
+
+    private_key, public_pem = _keypair()
+    cfg = _config(public_key_pem=public_pem)
+    db_file = str(tmp_path / "agent.sqlite3")
+
+    v3_original = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3", weekday_limit_min=90, blocked_domains=["blocked.example"]),
+    )
+    v2_replay = _signed_response(
+        private_key,
+        _policy(version=2, id="pol-v2", weekday_limit_min=400),
+    )
+    v3_recovery = _signed_response(
+        private_key,
+        _policy(version=3, id="pol-v3", weekday_limit_min=90, blocked_domains=["blocked.example"]),
+    )
+
+    class _Source:
+        def sample(self):
+            return ActivitySample("active", "chrome.exe", 5)
+
+    # 1. Sync valid v3 to SQLite cache
+    store1 = EventStore(db_file, device_id="dev-1", child_id="child-1")
+    try:
+        svc1 = AgentService(
+            store=store1,
+            activity_source=_Source(),
+            config=cfg,
+            http_client=_FakeClient(AsyncMock(side_effect=[v3_original])),
+            device_token_provider=lambda: "device-token",
+        )
+        assert (await svc1.sync_policy_from_backend()).success is True
+    finally:
+        store1.close()
+
+    # 2. Simulate offline SQLite tampering of policy_json on disk
+    store_tamper = EventStore(db_file, device_id="dev-1", child_id="child-1")
+    try:
+        row = store_tamper.connection.execute(
+            "SELECT policy_json FROM active_policy WHERE singleton_id = 1"
+        ).fetchone()
+        forged = json.loads(row["policy_json"])
+        forged["weekday_limit_min"] = 999
+        forged["blocked_domains"] = []
+        with store_tamper.connection:
+            store_tamper.connection.execute(
+                "UPDATE active_policy SET policy_json = ? WHERE singleton_id = 1",
+                (json.dumps(forged),),
+            )
+    finally:
+        store_tamper.close()
+
+    # 3. Restart AgentService in production -> refuses tampered cache, logs cached_policy_tampered,
+    # preserves persisted policy_version=3 against v2 replay, and recovers when genuine v3 arrives!
+    store2 = EventStore(db_file, device_id="dev-1", child_id="child-1")
+    try:
+        svc2 = AgentService(
+            store=store2,
+            activity_source=_Source(),
+            config=cfg,
+            http_client=_FakeClient(AsyncMock(side_effect=[v2_replay, v3_recovery])),
+            device_token_provider=lambda: "device-token",
+        )
+        assert svc2.policy is None
+        assert svc2._current_policy_version() == 3
+        events = [e["type"] for e in store2.pending_events()]
+        assert "cached_policy_tampered" in events
+
+        # Network replay of v2 is still rejected even though self.policy is None
+        rep = await svc2.sync_policy_from_backend()
+        assert rep.success is False
+        assert "replay" in (rep.error or "").lower()
+        assert svc2.policy is None
+
+        # Genuine signed v3 from Backend heals the cache
+        healed = await svc2.sync_policy_from_backend()
+        assert healed.success is True
+        assert svc2.policy is not None
+        assert svc2.policy.version == 3
+        assert svc2.policy.weekday_quota_minutes == 90
+
+        # Also test stripping integrity_json to '{}' on disk -> must fail closed in production!
+        with store2.connection:
+            store2.connection.execute(
+                "UPDATE active_policy SET integrity_json = '{}' WHERE singleton_id = 1"
+            )
+        svc3 = AgentService(
+            store=store2,
+            activity_source=_Source(),
+            config=cfg,
+            http_client=_FakeClient(AsyncMock()),
+            device_token_provider=lambda: "device-token",
+        )
+        assert svc3.policy is None
+    finally:
+        store2.close()

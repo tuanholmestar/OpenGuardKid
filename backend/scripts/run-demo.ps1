@@ -20,6 +20,9 @@
 .PARAMETER PythonExe
     Optional explicit path to python.exe containing backend dependencies.
 
+.PARAMETER EnvFile
+    Optional path to `.env` file (defaults to gitignored `backend\.env`).
+
 .PARAMETER ResetDb
     Optional switch to back up and recreate the local SQLite database before migrating.
 
@@ -31,6 +34,7 @@ param(
     [switch]$BindAll,
     [int]$Port = 8000,
     [string]$PythonExe = "",
+    [string]$EnvFile = "",
     [switch]$ResetDb,
     [switch]$DryRun
 )
@@ -41,7 +45,9 @@ $ErrorActionPreference = "Stop"
 $ScriptsDir = $PSScriptRoot
 $BackendDir = Split-Path -Parent $ScriptsDir
 $RepoRoot = Split-Path -Parent $BackendDir
-$EnvFile = Join-Path $BackendDir ".env"
+if ([string]::IsNullOrWhiteSpace($EnvFile)) {
+    $EnvFile = Join-Path $BackendDir ".env"
+}
 
 function Import-DotEnv {
     param([string]$Path, [switch]$Overwrite)

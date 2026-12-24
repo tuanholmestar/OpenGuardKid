@@ -16,14 +16,21 @@ Covers:
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from backend.app.api.auth import require_csrf, require_csrf_or_origin
 from backend.app.api.reports import sanitize_csv_cell
 from backend.app.core.config import PAIRING_CODE_MAX_ATTEMPTS
+from backend.app.main import app as backend_app
 from backend.app.models import (
     AccessRequest,
     AuditLog,
@@ -37,11 +44,14 @@ from backend.app.models import (
 )
 from backend.app.services.auth import _hash_token
 from backend.scripts.seed_demo import (
+    DEMO_CHILD_ID,
     DEMO_CHILD_NAME,
     DEMO_PARENT_EMAIL,
     DEMO_PARENT_PASSWORD,
     check_alembic_stamp_needed,
     ensure_demo_ed25519_keys,
+    main as seed_demo_main,
+    parse_env_file,
     seed_demo_database,
     verify_ed25519_keypair_b64,
 )
@@ -592,6 +602,202 @@ class TestCSRFAndOriginEnforcement:
         )
         assert login.status_code == 403
 
+    MUTATING_HTTP_METHODS: set[str] = {"POST", "PUT", "PATCH", "DELETE"}
+
+    # Explicit allowlist of intentionally non-CSRF mutating endpoints:
+    # ONLY public auth endpoints (/auth/login, /auth/register) and
+    # Agent Bearer-token / pairing endpoints.
+    NON_CSRF_MUTATING_ALLOWLIST: set[tuple[str, str]] = {
+        ("POST", "/auth/login"),
+        ("POST", "/auth/register"),
+        ("POST", "/pairing/verify"),
+        ("POST", "/heartbeat"),
+        ("POST", "/events"),
+        ("POST", "/events/batch"),
+        ("POST", "/commands/{command_id}/ack"),
+        ("POST", "/access-requests"),
+    }
+
+    @classmethod
+    def _collect_dependant_calls(cls, dependant) -> set:
+        """Recursively collect all dependency callables on a FastAPI Dependant tree."""
+        calls = set()
+        call = getattr(dependant, "call", None)
+        if call is not None:
+            calls.add(call)
+        for sub in getattr(dependant, "dependencies", ()) or ():
+            calls.update(cls._collect_dependant_calls(sub))
+        return calls
+
+    @staticmethod
+    def _materialize_mutating_request(
+        method: str, route_path: str, w: dict
+    ) -> tuple[str, dict | None]:
+        """Build a concrete URL (with query params if needed) and JSON payload for any route."""
+        ca_id = w["child_a"].id
+        da_id = w["device_a"].id
+        pa_id = w["policy_a"].id
+        ra_id = w["req_a"].id
+        cmd_id = w["cmd_a"].id
+        ev_id = str(w["event_a_recent"].id)
+        log_id = str(w["log_a"].id) if w["log_a"] is not None else "1"
+
+        known_requests: dict[tuple[str, str], tuple[str, dict | None]] = {
+            ("POST", "/children"): ("/children", {"name": "Auto Child", "age": 9}),
+            ("PATCH", "/children/{child_id}"): (f"/children/{ca_id}", {"name": "Renamed"}),
+            ("DELETE", "/children/{child_id}"): (f"/children/{ca_id}", None),
+            ("PATCH", "/devices/{device_id}"): (f"/devices/{da_id}", {"name": "Renamed Dev"}),
+            ("DELETE", "/devices/{device_id}"): (f"/devices/{da_id}", None),
+            ("POST", "/devices/{device_id}/commands"): (
+                f"/devices/{da_id}/commands",
+                {"child_id": ca_id, "command": "unlock"},
+            ),
+            ("POST", "/children/{child_id}/policies"): (
+                f"/children/{ca_id}/policies",
+                _valid_policy_payload(),
+            ),
+            ("PATCH", "/children/{child_id}/policies/{policy_id}"): (
+                f"/children/{ca_id}/policies/{pa_id}",
+                {"name": "Updated"},
+            ),
+            ("POST", "/children/{child_id}/policies/{policy_id}/activate"): (
+                f"/children/{ca_id}/policies/{pa_id}/activate",
+                None,
+            ),
+            ("POST", "/pairing/generate"): (
+                "/pairing/generate",
+                {"child_id": ca_id, "device_name": "Auto PC"},
+            ),
+            ("PATCH", "/access-requests/{request_id}"): (
+                f"/access-requests/{ra_id}?status=approved",
+                None,
+            ),
+            ("POST", "/reports/retention/run"): (
+                "/reports/retention/run?retention_days=90",
+                None,
+            ),
+            ("POST", "/auth/logout"): ("/auth/logout", None),
+        }
+        if (method, route_path) in known_requests:
+            return known_requests[(method, route_path)]
+
+        # Generic fallback for any newly added future route so auto-discovery still hits it live
+        substitutions = {
+            "{child_id}": ca_id,
+            "{device_id}": da_id,
+            "{policy_id}": pa_id,
+            "{request_id}": ra_id,
+            "{command_id}": cmd_id,
+            "{event_id}": ev_id,
+            "{log_id}": log_id,
+        }
+        concrete_url = route_path
+        for placeholder, val in substitutions.items():
+            concrete_url = concrete_url.replace(placeholder, val)
+        concrete_url = re.sub(r"\{[^}]+\}", "dummy-id", concrete_url)
+        fallback_body = {} if method in {"POST", "PUT", "PATCH"} else None
+        return concrete_url, fallback_body
+
+    @classmethod
+    def _iter_effective_routes(cls, routes):
+        """Yield all effective route / route-context entries from FastAPI `app.routes`.
+
+        Supports both classic FastAPI (`APIRoute` / `Mount` directly in `app.routes`)
+        and FastAPI 0.168+ (`_IncludedRouter.effective_route_contexts()`).
+        """
+        for entry in routes:
+            eff_ctx_fn = getattr(entry, "effective_route_contexts", None)
+            if callable(eff_ctx_fn):
+                yield from eff_ctx_fn()
+            elif getattr(entry, "routes", None):
+                yield from cls._iter_effective_routes(entry.routes)
+            else:
+                yield entry
+
+    def test_exhaustive_fastapi_route_introspection_csrf_and_origin_audit(
+        self, two_tenant_world
+    ):
+        """Auto-discover EVERY mutating route on `backend.app.main:app` and enforce CSRF + Origin."""
+        w = two_tenant_world
+        ca = w["client_a"]
+        valid_csrf = ca.cookies.get("ogk_csrf", "")
+        assert ca.cookies.get("ogk_session"), "Expected valid parent ogk_session cookie"
+        assert valid_csrf, "Expected valid parent ogk_csrf cookie"
+
+        discovered_mutating: dict[tuple[str, str], object] = {}
+        for route in self._iter_effective_routes(backend_app.routes):
+            route_methods = set(getattr(route, "methods", None) or ())
+            for method in sorted(route_methods & self.MUTATING_HTTP_METHODS):
+                discovered_mutating[(method, route.path)] = route
+
+        # Ensure allowlist contains no stale/non-existent routes
+        missing_allowlisted = self.NON_CSRF_MUTATING_ALLOWLIST - set(discovered_mutating.keys())
+        assert not missing_allowlisted, (
+            f"Allowlist contains routes not present on app: {sorted(missing_allowlisted)}"
+        )
+
+        # Public auth routes in allowlist must still enforce Origin via require_csrf_or_origin
+        for public_auth_key in [("POST", "/auth/login"), ("POST", "/auth/register")]:
+            auth_route = discovered_mutating[public_auth_key]
+            assert getattr(auth_route, "dependant", None) is not None
+            auth_deps = self._collect_dependant_calls(auth_route.dependant)
+            assert require_csrf_or_origin in auth_deps, (
+                f"{public_auth_key} must depend on require_csrf_or_origin"
+            )
+
+        audited_parent_routes: list[tuple[str, str]] = []
+        for (method, route_path), route in sorted(discovered_mutating.items()):
+            if (method, route_path) in self.NON_CSRF_MUTATING_ALLOWLIST:
+                continue
+
+            dependant = getattr(route, "dependant", None)
+            assert dependant is not None, (
+                f"Mutating route {method} {route_path} must expose a FastAPI Dependant tree"
+            )
+
+            # (a) Static dependency tree audit: must depend on require_csrf recursively
+            dep_calls = self._collect_dependant_calls(dependant)
+            assert require_csrf in dep_calls, (
+                f"UNGUARDED MUTATING ROUTE: {method} {route_path} does not depend on require_csrf!"
+            )
+
+            concrete_url, body = self._materialize_mutating_request(method, route_path, w)
+
+            # (b) Live request with valid parent session cookie + missing X-CSRF-Token -> 403
+            resp_no_csrf = ca.request(
+                method,
+                concrete_url,
+                json=body,
+                headers={"Origin": ALLOWED_ORIGIN},
+            )
+            assert resp_no_csrf.status_code == 403, (
+                f"{method} {route_path} ({concrete_url}) without X-CSRF-Token returned "
+                f"{resp_no_csrf.status_code}: {resp_no_csrf.text}"
+            )
+
+            # (c) Live request with valid parent session + valid CSRF + disallowed Origin -> 403
+            resp_evil_origin = ca.request(
+                method,
+                concrete_url,
+                json=body,
+                headers={
+                    "Origin": "https://evil.example",
+                    "X-CSRF-Token": valid_csrf,
+                },
+            )
+            assert resp_evil_origin.status_code == 403, (
+                f"{method} {route_path} ({concrete_url}) with Origin=https://evil.example returned "
+                f"{resp_evil_origin.status_code}: {resp_evil_origin.text}"
+            )
+
+            audited_parent_routes.append((method, route_path))
+
+        assert len(audited_parent_routes) >= 13, (
+            f"Expected at least 13 audited mutating parent routes, got {len(audited_parent_routes)}"
+        )
+        # Confirm none of the rejected 403 probes mutated or revoked the parent session
+        assert ca.get("/auth/me").status_code == 200
+
 
 class TestPairingReplayExpiryAndLockout:
     """Negative tests for pairing code reuse (422), expiry (410), and brute-force lockout (422)."""
@@ -858,5 +1064,196 @@ class TestDemoSeedScript:
                 )
                 assert parent.id == seed_1["parent_id"]
                 assert session_tok and csrf_tok
+        finally:
+            eng.dispose()
+
+    def test_seed_demo_cli_double_run_preserves_keypair_child_id_and_monotonic_policy_version(
+        self, tmp_path: Path, monkeypatch
+    ):
+        """Running `seed_demo` CLI repeatedly keeps keypair, child_id, and monotonic policy_version."""
+        from sqlalchemy import create_engine, select
+        from sqlalchemy.orm import Session
+
+        for var in (
+            "POLICY_ED25519_PRIVATE_KEY_B64",
+            "POLICY_ED25519_PUBLIC_KEY_B64",
+            "POLICY_SIGNING_KEY_ID",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+        env_file = tmp_path / ".env"
+        db_file = tmp_path / "double_run_seed.db"
+        db_url = f"sqlite:///{db_file.as_posix()}"
+
+        # Run 1
+        assert seed_demo_main(["--env-file", str(env_file), "--database-url", db_url]) == 0
+        env_after_1 = parse_env_file(env_file)
+        priv_1 = env_after_1["POLICY_ED25519_PRIVATE_KEY_B64"]
+        pub_1 = env_after_1["POLICY_ED25519_PUBLIC_KEY_B64"]
+        assert verify_ed25519_keypair_b64(priv_1, pub_1)
+
+        # Clear process env to simulate a brand-new shell invocation before Run 2
+        monkeypatch.delenv("POLICY_ED25519_PRIVATE_KEY_B64", raising=False)
+        monkeypatch.delenv("POLICY_ED25519_PUBLIC_KEY_B64", raising=False)
+
+        # Run 2 (consecutive against same DB + .env)
+        assert seed_demo_main(["--env-file", str(env_file), "--database-url", db_url]) == 0
+        env_after_2 = parse_env_file(env_file)
+        assert env_after_2["POLICY_ED25519_PRIVATE_KEY_B64"] == priv_1
+        assert env_after_2["POLICY_ED25519_PUBLIC_KEY_B64"] == pub_1
+
+        eng = create_engine(db_url)
+        try:
+            with Session(eng) as db:
+                children = db.execute(select(Child)).scalars().all()
+                assert len(children) == 1
+                demo_child = children[0]
+                assert demo_child.id == DEMO_CHILD_ID
+
+                active_p1 = db.execute(
+                    select(Policy).where(
+                        Policy.child_id == demo_child.id,
+                        Policy.is_active == True,  # noqa: E712
+                    )
+                ).scalar_one()
+                assert active_p1.version == 1
+
+                # Simulate Parent upgrading policy to v3 and activating it
+                active_p1.is_active = False
+                upgraded = Policy(
+                    id="policy-demo-be-minh-v3",
+                    child_id=demo_child.id,
+                    name="Upgraded Policy v3",
+                    version=3,
+                    is_active=True,
+                    weekday_limit_min=100,
+                    weekend_limit_min=180,
+                    group_limits_json=active_p1.group_limits_json,
+                    schedule_matrix_json=active_p1.schedule_matrix_json,
+                    app_rules_json=active_p1.app_rules_json,
+                    blocked_web_categories_json=active_p1.blocked_web_categories_json,
+                    blocked_domains_json=active_p1.blocked_domains_json,
+                    allowed_domains_json=active_p1.allowed_domains_json,
+                    safe_search_enabled=True,
+                    created_by_parent_id=active_p1.created_by_parent_id,
+                )
+                db.add(upgraded)
+                db.commit()
+
+            # Run 3 after policy upgrade: must NEVER downgrade or reset v3 -> v1
+            monkeypatch.delenv("POLICY_ED25519_PRIVATE_KEY_B64", raising=False)
+            monkeypatch.delenv("POLICY_ED25519_PUBLIC_KEY_B64", raising=False)
+            assert seed_demo_main(["--env-file", str(env_file), "--database-url", db_url]) == 0
+            env_after_3 = parse_env_file(env_file)
+            assert env_after_3["POLICY_ED25519_PUBLIC_KEY_B64"] == pub_1
+
+            with Session(eng) as db:
+                active_after_3 = db.execute(
+                    select(Policy).where(
+                        Policy.child_id == DEMO_CHILD_ID,
+                        Policy.is_active == True,  # noqa: E712
+                    )
+                ).scalar_one()
+                assert active_after_3.version == 3
+
+                # Even if all policies are deactivated, re-seeding must advance monotonically (v4 >= v3)
+                active_after_3.is_active = False
+                db.commit()
+
+            assert seed_demo_main(["--env-file", str(env_file), "--database-url", db_url]) == 0
+            with Session(eng) as db:
+                active_after_4 = db.execute(
+                    select(Policy).where(
+                        Policy.child_id == DEMO_CHILD_ID,
+                        Policy.is_active == True,  # noqa: E712
+                    )
+                ).scalar_one()
+                assert active_after_4.version == 4
+        finally:
+            eng.dispose()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell run-demo.ps1 test is Windows-only")
+    def test_run_demo_ps1_dry_run_twice_preserves_keypair_child_id_and_policy_version(
+        self, tmp_path: Path
+    ):
+        """Running `run-demo.ps1 -DryRun` twice consecutively against same DB + .env is stable."""
+        from sqlalchemy import create_engine, select
+        from sqlalchemy.orm import Session
+
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "run-demo.ps1"
+        assert script_path.exists()
+
+        env_file = tmp_path / "demo.env"
+        db_file = tmp_path / "run_demo_ps1.db"
+        db_url = f"sqlite:///{db_file.as_posix()}"
+
+        sub_env = os.environ.copy()
+        for key in (
+            "POLICY_ED25519_PRIVATE_KEY_B64",
+            "POLICY_ED25519_PUBLIC_KEY_B64",
+            "POLICY_SIGNING_KEY_ID",
+        ):
+            sub_env.pop(key, None)
+        sub_env["DATABASE_URL"] = db_url
+
+        cmd = [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_path),
+            "-DryRun",
+            "-PythonExe",
+            sys.executable,
+            "-EnvFile",
+            str(env_file),
+        ]
+
+        # Run 1
+        res_1 = subprocess.run(cmd, env=sub_env, capture_output=True, text=True, timeout=90)
+        assert res_1.returncode == 0, f"run-demo.ps1 run #1 failed:\n{res_1.stdout}\n{res_1.stderr}"
+        env_1 = parse_env_file(env_file)
+        priv_1 = env_1["POLICY_ED25519_PRIVATE_KEY_B64"]
+        pub_1 = env_1["POLICY_ED25519_PUBLIC_KEY_B64"]
+        assert verify_ed25519_keypair_b64(priv_1, pub_1)
+
+        eng = create_engine(db_url)
+        try:
+            with Session(eng) as db:
+                child_1 = db.execute(select(Child)).scalar_one()
+                pol_1 = db.execute(
+                    select(Policy).where(
+                        Policy.child_id == child_1.id,
+                        Policy.is_active == True,  # noqa: E712
+                    )
+                ).scalar_one()
+                child_id_1 = child_1.id
+                pol_ver_1 = pol_1.version
+                assert child_id_1 == DEMO_CHILD_ID
+                assert pol_ver_1 == 1
+
+            # Run 2 (consecutive PowerShell invocation against the exact same DB + .env)
+            res_2 = subprocess.run(cmd, env=sub_env, capture_output=True, text=True, timeout=90)
+            assert res_2.returncode == 0, (
+                f"run-demo.ps1 run #2 failed:\n{res_2.stdout}\n{res_2.stderr}"
+            )
+            env_2 = parse_env_file(env_file)
+            assert env_2["POLICY_ED25519_PRIVATE_KEY_B64"] == priv_1
+            assert env_2["POLICY_ED25519_PUBLIC_KEY_B64"] == pub_1
+            assert f"POLICY_ED25519_PUBLIC_KEY_B64={pub_1}" in res_2.stdout
+            assert f'$env:OGK_CHILD_ID = "{child_id_1}"' in res_2.stdout
+
+            with Session(eng) as db:
+                child_2 = db.execute(select(Child)).scalar_one()
+                pol_2 = db.execute(
+                    select(Policy).where(
+                        Policy.child_id == child_2.id,
+                        Policy.is_active == True,  # noqa: E712
+                    )
+                ).scalar_one()
+                assert child_2.id == child_id_1
+                assert pol_2.version >= pol_ver_1
+                assert pol_2.version == 1
         finally:
             eng.dispose()

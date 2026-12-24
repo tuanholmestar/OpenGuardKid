@@ -400,3 +400,211 @@ def test_flush_dns_cache_runner_and_test_noop():
 
     assert flush_dns_cache(runner=_runner) is True
     assert calls == [["ipconfig", "/flushdns"]]
+
+
+@pytest.mark.parametrize("lagging_adapter_read", [False, True])
+def test_crash_restart_recover_and_reenable_never_overwrites_backup_with_loopback(
+    tmp_path,
+    lagging_adapter_read,
+):
+    """Simulate: original 8.8.8.8 + DHCP -> enable 127.0.0.1 -> crash without restore ->
+    fresh WindowsDNSConfigurator while adapter reports 127.0.0.1 -> recover_from_stale_backup()
+    and enable_local_dns() -> dns_backup.json still preserves 8.8.8.8 & DHCP -> restore_from_backup()
+    restores 8.8.8.8 & DHCP.
+    """
+    backup_file = tmp_path / "dns_backup.json"
+    state = {
+        "Ethernet": {"ipv4_dhcp": False, "ipv4_servers": ["8.8.8.8"]},
+        "Wi-Fi": {"ipv4_dhcp": True, "ipv4_servers": ["192.168.1.1"]},
+    }
+    stick_on_loopback = {"active": False}
+    executed = []
+
+    def _format_v4_show(iface_name: str) -> str:
+        if stick_on_loopback["active"]:
+            return (
+                f'Configuration for interface "{iface_name}"\n'
+                "    Statically Configured DNS Servers:    127.0.0.1\n"
+                "    Register with which suffix:           Primary only\n"
+            )
+        cur = state[iface_name]
+        if cur["ipv4_dhcp"]:
+            first = cur["ipv4_servers"][0] if cur["ipv4_servers"] else "None"
+            return (
+                f'Configuration for interface "{iface_name}"\n'
+                f"    DNS servers configured through DHCP:  {first}\n"
+                "    Register with which suffix:           Primary only\n"
+            )
+        servers = cur["ipv4_servers"] or ["None"]
+        extra = "".join(f"                                          {s}\n" for s in servers[1:])
+        return (
+            f'Configuration for interface "{iface_name}"\n'
+            f"    Statically Configured DNS Servers:    {servers[0]}\n"
+            f"{extra}"
+            "    Register with which suffix:           Primary only\n"
+        )
+
+    def _runner(cmd):
+        executed.append(cmd)
+        if cmd[:5] == ["netsh", "interface", "ipv4", "show", "dnsservers"]:
+            iface = cmd[5].split("=", 1)[1]
+            return subprocess.CompletedProcess(cmd, 0, stdout=_format_v4_show(iface), stderr="")
+        if cmd[:5] == ["netsh", "interface", "ipv6", "show", "dnsservers"]:
+            iface = cmd[5].split("=", 1)[1]
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    f'Configuration for interface "{iface}"\n'
+                    "    DNS servers configured through DHCP:  None\n"
+                ),
+                stderr="",
+            )
+        if cmd[:5] == ["netsh", "interface", "ipv4", "set", "dnsservers"]:
+            iface = cmd[5].split("=", 1)[1]
+            if "source=dhcp" in cmd:
+                state[iface] = {"ipv4_dhcp": True, "ipv4_servers": ["192.168.1.1"]}
+            elif "source=static" in cmd:
+                addr = next(tok.split("=", 1)[1] for tok in cmd if tok.startswith("address="))
+                state[iface] = {"ipv4_dhcp": False, "ipv4_servers": [addr]}
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    # 1. Initial Agent run backs up 8.8.8.8 (static) + Wi-Fi (DHCP) and switches to 127.0.0.1
+    cfg1 = WindowsDNSConfigurator(
+        interfaces=["Ethernet", "Wi-Fi"],
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+    assert cfg1.enable_local_dns("127.0.0.1") is True
+    assert state["Ethernet"]["ipv4_servers"] == ["127.0.0.1"]
+    assert state["Wi-Fi"]["ipv4_servers"] == ["127.0.0.1"]
+    assert backup_file.exists()
+
+    # 2. Simulate hard crash (no restore_from_backup called on cfg1!)
+    del cfg1
+    if lagging_adapter_read:
+        # Even if Windows netsh show continues reporting 127.0.0.1 right after recovery:
+        stick_on_loopback["active"] = True
+
+    # 3. Fresh WindowsDNSConfigurator restarts while adapters report 127.0.0.1
+    cfg2 = WindowsDNSConfigurator(
+        interfaces=["Ethernet", "Wi-Fi"],
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+    assert cfg2.recover_from_stale_backup() is True
+    assert cfg2.enable_local_dns("127.0.0.1") is True
+    assert backup_file.exists()
+
+    # 4. Assert dns_backup.json NEVER got overwritten with 127.0.0.1 and still holds 8.8.8.8 & DHCP
+    saved = json.loads(backup_file.read_text(encoding="utf-8"))
+    by_iface = {item["interface_name"]: item for item in saved["adapters"]}
+    assert by_iface["Ethernet"]["ipv4_dhcp"] is False
+    assert by_iface["Ethernet"]["ipv4_servers"] == ["8.8.8.8"]
+    assert "127.0.0.1" not in by_iface["Ethernet"]["ipv4_servers"]
+    assert by_iface["Wi-Fi"]["ipv4_dhcp"] is True
+    assert by_iface["Wi-Fi"]["ipv4_servers"] == ["192.168.1.1"]
+    assert "127.0.0.1" not in by_iface["Wi-Fi"]["ipv4_servers"]
+
+    # 5. Clean shutdown restore_from_backup() restores original 8.8.8.8 and DHCP
+    stick_on_loopback["active"] = False
+    executed.clear()
+    assert cfg2.restore_from_backup() is True
+    assert not backup_file.exists()
+    assert state["Ethernet"] == {"ipv4_dhcp": False, "ipv4_servers": ["8.8.8.8"]}
+    assert state["Wi-Fi"]["ipv4_dhcp"] is True
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "set",
+        "dnsservers",
+        "name=Ethernet",
+        "source=static",
+        "address=8.8.8.8",
+        "register=primary",
+        "validate=no",
+    ] in executed
+    assert [
+        "netsh",
+        "interface",
+        "ipv4",
+        "set",
+        "dnsservers",
+        "name=Wi-Fi",
+        "source=dhcp",
+    ] in executed
+
+
+def test_direct_enable_after_crash_and_failed_netsh_preserve_existing_backup(tmp_path):
+    """If enable_local_dns() is called directly when dns_backup.json already exists
+    (even if netsh fails or adapter reports 127.0.0.1), dns_backup.json is preserved.
+    """
+    backup_file = tmp_path / "dns_backup.json"
+    original_payload = {
+        "version": 1,
+        "local_dns": "127.0.0.1",
+        "adapters": [
+            {
+                "interface_name": "Ethernet",
+                "ipv4_dhcp": False,
+                "ipv4_servers": ["8.8.8.8"],
+                "ipv6_dhcp": True,
+                "ipv6_servers": [],
+            }
+        ],
+    }
+    backup_file.write_text(json.dumps(original_payload), encoding="utf-8")
+
+    fail_set = {"fail": True}
+
+    def _runner(cmd):
+        if cmd[:5] == ["netsh", "interface", "ipv4", "show", "dnsservers"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    'Configuration for interface "Ethernet"\n'
+                    "    Statically Configured DNS Servers:    127.0.0.1\n"
+                ),
+                stderr="",
+            )
+        if cmd[:5] == ["netsh", "interface", "ipv4", "set", "dnsservers"] and fail_set["fail"]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Access denied")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cfg = WindowsDNSConfigurator(
+        interface_name="Ethernet",
+        backup_path=backup_file,
+        command_runner=_runner,
+    )
+
+    # _save_backup with overwrite=False must refuse to overwrite existing valid backup
+    assert (
+        cfg._save_backup(
+            {
+                "version": 1,
+                "local_dns": "127.0.0.1",
+                "adapters": [
+                    {
+                        "interface_name": "Ethernet",
+                        "ipv4_dhcp": False,
+                        "ipv4_servers": ["127.0.0.1"],
+                    }
+                ],
+            },
+            overwrite=False,
+        )
+        is False
+    )
+
+    # Failed netsh set must NOT delete the pre-existing crash backup
+    assert cfg.enable_local_dns("127.0.0.1") is False
+    assert backup_file.exists()
+
+    # Subsequent successful enable_local_dns must still preserve 8.8.8.8
+    fail_set["fail"] = False
+    assert cfg.enable_local_dns("127.0.0.1") is True
+    saved = json.loads(backup_file.read_text(encoding="utf-8"))
+    assert saved["adapters"][0]["ipv4_dhcp"] is False
+    assert saved["adapters"][0]["ipv4_servers"] == ["8.8.8.8"]

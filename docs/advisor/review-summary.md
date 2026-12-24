@@ -1,27 +1,48 @@
-Đội Multi-Agent đã hoàn tất thực thi toàn bộ chỉ đạo từ tài liệu cố vấn của bạn (`docs/advisor/decision.md`) cho hạng mục **Release Hardening, Repo Cleanup & 2-Machine Demo Prep**. Nhờ bạn review nhanh lần cuối (chỉ ra nếu còn lỗ hổng hoặc điểm thiếu trước khi tổng duyệt trên Windows VM):
+# Báo cáo Xác minh Cuối trước Tổng duyệt VM (Go/No-Go Evidence)
 
-### 1. Các thay đổi đã hoàn tất theo từng vai trò
-- **Wave 0 — Vệ sinh Git (commit `8510f4e`):**
-  - Tạo tag backup `pre-cleanup`; bổ sung `.gitignore` (`node_modules/`, `backend/data/`, `*.db-wal`, `*.db-shm`, `*.sqlite3*`); gỡ 9.555 file `dashboard/node_modules/` khỏi Git index (không rewrite history).
-  - Kiểm tra `git ls-files` (178 file): **0** `node_modules/`, **0** `.pyc`, **0** `.env`, **0** `.db`/`.sqlite3`, **0** private key PEM.
-- **TV1 (`agent/`) — Model `Gemini 4 Neon (High)`:**
-  - **DNS Backup/Rollback & Anti-Loop (`agent/core/dns_proxy.py`, `agent/main.py`):** Lưu DNS gốc IPv4/IPv6 + cờ DHCP từng adapter vào `dns_backup.json` (atomic write), tự khôi phục khi thoát & khi khởi động lại sau crash/kill, `ipconfig /flushdns` sau khi cập nhật policy, từ chối upstream loopback/self (`127.0.0.0/8`, `::1`, `localhost`, `0.0.0.0`).
-  - Tạo `agent/scripts/restore-dns.ps1` (khôi phục khẩn) và `agent/scripts/vm-dns-hardening.ps1` (tắt DoH Chrome/Edge/Firefox & xóa IPv6 DNS tĩnh trên VM, có `-Revert`).
-  - **Anti-Replay & Cross-Child Binding (`agent/service/policy_sync.py`, `agent_service.py`):** Từ chối policy có `version < current_policy_version`, lệch version giữa envelope/body, hoặc `child_id` khác với `child_id` đã ghép nối; giữ fail-closed khi chữ ký Ed25519 sai.
-  - **Tray UI Phương án A (`agent/tray/tray_app.py`):** Nhặt chọn lọc dialog nhập lý do Tkinter (`validate_request_reason`), màn hình minh bạch dữ liệu NT1–NT6 và `WarningTracker` (`10/5/1` phút, tự reset khi thưởng thêm giờ); không kéo Local IPC `8765` hay `.pyc`.
-- **TV2 (`backend/`) — Model `Gemini 4 Carbon (High)`:**
-  - **Vá 2 lỗ hổng bảo mật/bug phát hiện trong lúc viết test phủ định:** bổ sung `Depends(require_csrf)` và giới hạn `parent_id=parent.id` cho `POST /reports/retention/run` (chặn CSRF & cross-tenant xóa event phụ huynh khác); sửa lỗi unpack ORM ở `GET /reports/unlock-requests`; thêm `sanitize_csv_cell()` phòng thủ sâu.
-  - Thêm bộ test phủ định `backend/tests/test_security_negative.py` (27 test: IDOR đa endpoint, CSRF/Origin 403, pairing hết hạn/dùng lại/brute-force, lockout 429 ngay cả khi nhập mật khẩu đúng).
-  - Tạo `backend/scripts/seed_demo.py` (sinh khóa Ed25519 demo chỉ lưu ở `backend/.env` bị gitignore, seed Demo Parent/Child/Policy, in lệnh PowerShell cho VM) và `backend/scripts/run-demo.ps1` (`alembic upgrade head` → seed → `uvicorn 127.0.0.1:8000`, có `-BindAll` & `-DryRun`).
-- **TV3 (`dashboard/`) — Model `flash`:**
-  - Chống **CSV Formula Injection** (`sanitizeCsvCell` chặn `=`, `+`, `-`, `@`, `\t`, `\r` kể cả khoảng trắng đầu dòng) trong `dashboard/src/services/apiClient.js` + unit test.
-  - Hiển thị rõ badge `Live Server` / `Mock Mode`, trạng thái thiết bị `Online`/`Offline` và trạng thái đồng bộ `policyVersion` trong `Layout.jsx`, `Overview.jsx`, `ActivePolicyBanner.jsx`; không thêm trang mới.
+**Ngày cập nhật:** 2026-12-24  
+**Nguồn review:** `docs/OpenGuard Kids Review cuối trước tổng duyệt VM.pdf`  
+**OS kiểm thử:** `Microsoft Windows NT 10.0.26300.0` (`Windows-10-10.0.26300-SP0`), Python `3.11.9`, Node.js (Windows native)
 
-### 2. Kết quả kiểm thử cổng cuối (`qa-integrator` — read-only, Model `flash`)
-- **Agent (`agent/tests`):** **198 passed, 4 skipped, 0 failed** (4.03s).
-- **Backend + Cross-layer Parity (`backend/tests` + `test_policy_integrity_domains.py`):** **427 passed, 0 failed** (48.18s; gồm 7 revision Alembic upgrade/downgrade).
-- **Dashboard (`dashboard.test.mjs` + `dashboard.real.test.mjs` + `vite build`):** **19 passed, 0 failed**, build sạch **exit 0** (5.31s).
-- **Live Server thật (`uvicorn backend.app.main:app`, không override):** **PASS 100%** (`alembic upgrade head` 7 revision → `pairing=200`, `event=201`, `audit_logs=7`).
+---
 
-### 3. Việc còn lại ở bước tổng duyệt thực tế (chưa thực hiện tự động)
-- Dựng VM Windows trong VirtualBox 7 (nhớ chạy `VBoxManage modifyvm "<TenVM>" --nat-localhostreachable1 on`), kiểm chứng thực tế trên VM: `nslookup` qua DNS port `53`, chặn domain trên trình duyệt, đổi tên `.exe` bị chặn, kill Agent + reboot + chạy `restore-dns.ps1`, và tổng duyệt 3 lần từ snapshot.
+## 1. Xác minh 3 mục P0 & 4 lỗ hổng cố vấn yêu cầu
+
+| Hạng mục | Trạng thái | Bằng chứng kỹ thuật & Test đã bổ sung |
+| :--- | :---: | :--- |
+| **P0 #1 — Anti-replay & `run-demo.ps1` chạy thật 2 lần (không `-DryRun`)** | ✅ PASS | Clone sạch → tạo `.venv` mới → cài dependencies → chạy **thật** `backend/scripts/run-demo.ps1 -Port 8010` **2 lần liên tiếp** + đăng nhập live `POST /auth/login` (`parent@openguardkid.com`): `child_id=child-demo-be-minh`, `policy_version=1->1`, `pubkey_identical=True` (`PubKeyLen=182`). |
+| **P0 #2 — Không ghi đè `dns_backup.json` bằng `127.0.0.1`** | ✅ PASS | `agent/core/dns_proxy.py`: `_save_backup(..., overwrite=False)` từ chối ghi đè backup hợp lệ đang tồn tại, lọc bỏ loopback (`127.0.0.1`/`::1`/`localhost`), `recover_from_stale_backup()` giữ cache DNS gốc khi `enable_local_dns()` chạy lại ngay sau crash. Đã test trong `agent/tests/test_dns_proxy.py` (`test_crash_restart_recover_and_reenable_never_overwrites_backup_with_loopback`). |
+| **P0 #3 — Khôi phục DNS sau reboot** | ⏳ Chờ test trên VM | `agent/main.py` gọi `recover_from_stale_backup()` khi Agent khởi động lại; nếu Agent không tự chạy sau reboot, chạy tay `agent/scripts/restore-dns.ps1` (quyền Admin). Chỉ đổi sang PASS sau khi kill Agent + reboot VM thật và xác nhận mạng trở lại. |
+| **Policy: cùng version khác nội dung / `child_id`+`version` trong chữ ký / verify lại cache sau reboot** | ✅ PASS | `agent/service/policy_sync.py`: từ chối cùng `policy_version` nhưng khác `checksum` (constant-time compare). `agent/tests/test_crypto.py`: chứng minh sửa `child_id` hoặc `version` đều làm sai chữ ký Ed25519 dù tính lại SHA-256. `agent/service/agent_service.py` + `event_store.py`: lưu bền `policy_version`, verify lại checksum + chữ ký Ed25519 khi đọc cache sau reboot (fail-closed + ghi event `cached_policy_tampered` nếu file SQLite bị sửa). |
+| **CSRF: tự duyệt toàn bộ `app.routes`** | ✅ PASS | `backend/tests/test_security_negative.py::test_exhaustive_fastapi_route_introspection_csrf_and_origin_audit`: duyệt tự động toàn bộ `POST/PUT/PATCH/DELETE` trên `backend.app.main:app`, kiểm tra đủ **13/13** route phụ huynh có `require_csrf` + trả `403` khi thiếu `X-CSRF-Token` hoặc sai `Origin` (**0 route bị sót**). |
+| **ACL bảo vệ `dns_backup.json`, cache & scripts** | ⏳ Chờ test thật trên VM | Đã tạo `agent/scripts/harden-acl.ps1` (test AST & `-DryRun` OK). Cần áp ACL thật trên VM trước khi chụp snapshot `demo-ready` để xác nhận Agent vẫn ghi được SQLite còn tài khoản trẻ không sửa file/không đọc được token (dùng `-NoUsersRead` nếu cần). |
+| **Quét secret toàn bộ Git history (PEM + Base64)** | ✅ PASS | `git log --all --name-only`: chỉ có 3 file mẫu `.env.example`, **0 file secret/DB thật**. `git log --all -S "BEGIN PRIVATE KEY"` & `"BEGIN ENCRYPTED PRIVATE KEY"`: **0 commit**. `git log --all --no-textconv --oneline -G"PRIVATE_KEY[A-Z0-9_]*.{0,5}[A-Za-z0-9+/]{43}="` & `-S"LS0tLS1CRUdJTiBQUklWQVRF"`: **0 commit (rỗng)**. |
+
+---
+
+## 2. Kết quả Clone sạch trên Windows & Bộ Test Hồi quy
+
+- **Clone sạch (`git clone --no-hardlinks` sang thư mục tạm, không có `dashboard/node_modules`):**
+  - `npm ci`: **exit 0** (167 packages, 12s).
+  - `npm run build` (`vite build`): **exit 0** (`2184 modules`, 3.87s).
+  - `node --test tests/dashboard.test.mjs tests/dashboard.real.test.mjs`: **19 passed, 0 failed**.
+  - `backend\scripts\run-demo.ps1 -DryRun` (2 lần liên tiếp): **exit 0** cả 2 lần, `Ed25519 Verified: True`, giữ nguyên khóa & `child_id` & `policy_version`.
+- **Workspace Suites (trên `Windows-10-10.0.26300-SP0`):**
+  - **Agent (`agent/tests` trong `agent/venv`):** **207 passed, 4 skipped, 0 failed** (4.87s).
+    - **Chi tiết đủ 4 test skipped (không có test Windows/DNS nào bị skip):**
+      1. `agent/tests/test_config.py::TestConfigPaths::test_get_config_path_unix` — `PosixPath not available on Windows`
+      2. `agent/tests/test_credentials.py::TestCredentialPath::test_get_credential_path_unix` — `PosixPath not available on Windows`
+      3. `agent/tests/test_policy_integrity_domains.py::test_parity_agent_and_backend_canonical_with_domains` — `sqlalchemy` không có trong `agent/venv` độc lập (đã chạy & PASS trong bộ Backend + Parity bên dưới)
+      4. `agent/tests/test_policy_integrity_domains.py::test_parity_agent_and_backend_canonical_empty_domains` — `sqlalchemy` không có trong `agent/venv` độc lập (đã chạy & PASS trong bộ Backend + Parity bên dưới)
+  - **Backend + Cross-layer Parity (`backend/tests` + `test_policy_integrity_domains.py`):** **430 passed, 0 failed** (57.83s).
+  - **Dashboard (`dashboard.test.mjs` + `dashboard.real.test.mjs`):** **19 passed, 0 failed** (5.62s).
+
+---
+
+## 3. Thứ tự tổng duyệt trên VirtualBox VM (theo chốt GO của cố vấn)
+
+1. Tạo snapshot **`clean`** trên VM trước khi cài gì; trên máy host chạy `VBoxManage modifyvm "<TenVM>" --nat-localhostreachable1 on` và chạy Backend bằng `backend\scripts\run-demo.ps1` (trên `127.0.0.1:8000`, **không dùng `-BindAll`**).
+2. Cài Agent trên VM (`git clone -b develop`), chốt tài khoản trẻ, áp `agent\scripts\harden-acl.ps1` (kiểm tra Agent vẫn ghi được event/policy, tài khoản trẻ không sửa file & không đọc được token — dùng `-NoUsersRead` nếu cần), chạy `agent\scripts\vm-dns-hardening.ps1` (khởi động lại trình duyệt sau khi tắt DoH, kiểm tra `Get-DnsClientServerAddress`), rồi pairing.
+3. **Thử P0 #3 đầu tiên:** kill Agent khi DNS đang là `127.0.0.1` → reboot VM → chạy `agent\scripts\restore-dns.ps1` → xác nhận mạng trở lại bình thường (chuyển P0 #3 sang PASS).
+4. Tạo snapshot **`demo-ready`**.
+5. Tổng duyệt **3 lượt liên tiếp** từ snapshot `demo-ready` không lỗi (screen-time `active`/`idle`/`lock`, chặn domain & đổi tên `.exe`, ngắt/nối mạng VM không trùng event) và quay 1 video dự phòng.
