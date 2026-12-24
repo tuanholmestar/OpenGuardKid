@@ -180,15 +180,16 @@ def test_policy_sync_verifies_ed25519_signature():
     assert result.policy.weekday_quota_minutes == 90
 
 
-def test_policy_sync_rejects_tampered_checksum():
-    response = _make_signed_policy_response(private_key=None, version=2)
-    response["policy"]["weekday_limit_min"] = 999  # Tamper after checksum computed
-    config = _make_config()
+def test_policy_sync_rejects_tampered_signed_policy():
+    private_key, public_pem = _generate_ed25519_pair()
+    response = _make_signed_policy_response(private_key=private_key, version=2, key_id="v1")
+    response["policy"]["weekday_limit_min"] = 999  # Tamper after checksum/signing
+    config = _make_config(public_key_pem=public_pem, key_id="v1")
 
     result = verify_and_parse_agent_policy(response, config)
 
     assert result.success is False
-    assert "checksum" in (result.error or "").lower()
+    assert "checksum" in (result.error or "").lower() or "signature" in (result.error or "").lower()
 
 
 @pytest.mark.asyncio

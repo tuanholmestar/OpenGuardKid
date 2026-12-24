@@ -971,6 +971,73 @@ class TestOriginRefererValidation:
         assert response.status_code == 403
 
 
+class TestLoginProxyOriginScenario:
+    """Regression tests for BUG-03: Dashboard login via Vite proxy returned HTTP 403.
+
+    Root cause: The Vite dev-server proxy used changeOrigin=true, which rewrote
+    the request Host/Origin toward the backend target (http://127.0.0.1:8000).
+    That origin is NOT in ALLOWED_ORIGINS, so the backend rejected mutating
+    requests (including login) with 403 "Invalid origin". The fix sets
+    changeOrigin=false in dashboard/vite.config.js so the dashboard origin is
+    preserved, and relies on the backend Referer fallback for same-origin proxy
+    requests (browsers do not send Origin on same-origin requests but do send
+    Referer, which the backend already validates as a fallback).
+
+    These tests prove the backend accepts the proxy scenario while still
+    rejecting disallowed origins (security preserved).
+    """
+
+    def test_login_with_allowed_origin_succeeds(self, client, test_parent):
+        """Login with the dashboard origin http://localhost:5173 returns 200."""
+        response = _post_login(client, {
+            "email": "logintest@example.com",
+            "password": "CorrectPassword123",
+        }, headers={"Origin": ALLOWED_ORIGIN})
+        assert response.status_code == 200
+
+    def test_login_with_127_dot_0_dot_0_dot_1_port_5173_succeeds(self, client, test_parent):
+        """Login with http://127.0.0.1:5173 (also allowed) returns 200."""
+        response = _post_login(client, {
+            "email": "logintest@example.com",
+            "password": "CorrectPassword123",
+        }, headers={"Origin": "http://127.0.0.1:5173"})
+        assert response.status_code == 200
+
+    def test_login_no_origin_but_valid_referer_succeeds(self, client, test_parent):
+        """
+        Login with no Origin but valid Referer succeeds.
+
+        Vite proxy same-origin scenario: browsers do not send Origin on
+        same-origin requests but send Referer; backend falls back to Referer
+        validation, so the login succeeds.
+        """
+        response = _post_login(client, {
+            "email": "logintest@example.com",
+            "password": "CorrectPassword123",
+        }, headers={"Referer": "http://localhost:5173/login"})
+        assert response.status_code == 200, f"expected 200, got {response.status_code}: {response.text}"
+
+    def test_login_no_origin_no_referer_rejected_403(self, client, test_parent):
+        """Login with no Origin and no Referer is rejected (origin validation preserved)."""
+        # Pass explicit empty headers so the helper does not inject the default
+        # allowed Origin; the request must then be rejected by origin validation.
+        response = _post_login(client, {
+            "email": "logintest@example.com",
+            "password": "CorrectPassword123",
+        }, headers={})
+        assert response.status_code == 403
+        assert "Invalid origin" in response.json()["detail"]
+
+    def test_login_proxy_target_origin_rejected_403(self, client, test_parent):
+        """Login with Origin = backend proxy target (http://127.0.0.1:8000) is rejected."""
+        response = _post_login(client, {
+            "email": "logintest@example.com",
+            "password": "CorrectPassword123",
+        }, headers={"Origin": "http://127.0.0.1:8000"})
+        assert response.status_code == 403
+        assert "Invalid origin" in response.json()["detail"]
+
+
 class TestSessionLimit:
     """Test per-user session limit."""
 

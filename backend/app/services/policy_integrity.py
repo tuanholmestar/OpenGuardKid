@@ -42,6 +42,8 @@ def _canonicalize_policy(policy: Policy) -> str:
         "schedule_matrix": policy.schedule_matrix_json,
         "app_rules": policy.app_rules_json,
         "blocked_web_categories": policy.blocked_web_categories_json,
+        "blocked_domains": policy.blocked_domains_json,
+        "allowed_domains": policy.allowed_domains_json,
         "safe_search_enabled": policy.safe_search_enabled,
     }
     # Sort keys for deterministic JSON, use compact separators
@@ -236,6 +238,8 @@ def get_agent_policy_response(policy: Policy) -> Dict[str, Any]:
         "schedule_matrix": policy.schedule_matrix_json,
         "app_rules": policy.app_rules_json,
         "blocked_web_categories": policy.blocked_web_categories_json,
+        "blocked_domains": policy.blocked_domains_json,
+        "allowed_domains": policy.allowed_domains_json,
         "safe_search_enabled": policy.safe_search_enabled,
         "created_by_parent_id": policy.created_by_parent_id,
         "created_at": policy.created_at.isoformat() if policy.created_at else None,

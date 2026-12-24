@@ -48,6 +48,8 @@ def _policy_to_response(policy: Policy) -> PolicyResponse:
         schedule_matrix=policy.schedule_matrix_json,
         app_rules=policy.app_rules_json,
         blocked_web_categories=policy.blocked_web_categories_json,
+        blocked_domains=policy.blocked_domains_json,
+        allowed_domains=policy.allowed_domains_json,
         safe_search_enabled=policy.safe_search_enabled,
         created_by_parent_id=policy.created_by_parent_id,
         created_at=policy.created_at.isoformat() if policy.created_at else None,
@@ -68,6 +70,8 @@ def _compute_policy_checksum(policy: Policy) -> str:
         "schedule_matrix": policy.schedule_matrix_json,
         "app_rules": policy.app_rules_json,
         "blocked_web_categories": policy.blocked_web_categories_json,
+        "blocked_domains": policy.blocked_domains_json,
+        "allowed_domains": policy.allowed_domains_json,
         "safe_search_enabled": policy.safe_search_enabled,
     }
     # Sort keys for deterministic JSON
@@ -214,6 +218,8 @@ def create_policy(
             schedule_matrix_json=data.schedule_matrix,
             app_rules_json=[rule.model_dump() for rule in data.app_rules],
             blocked_web_categories_json=data.blocked_web_categories,
+            blocked_domains_json=data.blocked_domains,
+            allowed_domains_json=data.allowed_domains,
             safe_search_enabled=data.safe_search_enabled,
             created_by_parent_id=parent.id,
         )
@@ -305,6 +311,8 @@ def update_policy(
             schedule_matrix_json=data.schedule_matrix if data.schedule_matrix is not None else existing_policy.schedule_matrix_json,
             app_rules_json=[rule.model_dump() for rule in data.app_rules] if data.app_rules is not None else existing_policy.app_rules_json,
             blocked_web_categories_json=data.blocked_web_categories if data.blocked_web_categories is not None else existing_policy.blocked_web_categories_json,
+            blocked_domains_json=data.blocked_domains if data.blocked_domains is not None else existing_policy.blocked_domains_json,
+            allowed_domains_json=data.allowed_domains if data.allowed_domains is not None else existing_policy.allowed_domains_json,
             safe_search_enabled=data.safe_search_enabled if data.safe_search_enabled is not None else existing_policy.safe_search_enabled,
             created_by_parent_id=parent.id,
         )
@@ -370,14 +378,10 @@ def activate_policy(
     # Store old value for audit log
     old_value = {"policy_id": policy.id, "version": policy.version, "is_active": policy.is_active}
 
-    # Deactivate all other policies for this child
-    db.execute(
-        select(Policy).where(
-            Policy.child_id == child_id,
-            Policy.is_active == True  # noqa: E712
-        )
-    ).scalars().all()
-
+    # Deactivate all other policies for this child before activating the new one.
+    # The partial unique index (one active policy per child) must not see the target
+    # active while the previous active policy is still active, so the deactivation
+    # is flushed before the target is activated.
     for p in db.execute(
         select(Policy).where(
             Policy.child_id == child_id,
@@ -385,6 +389,7 @@ def activate_policy(
         )
     ).scalars().all():
         p.is_active = False
+    db.flush()
 
     # Activate this policy
     policy.is_active = True

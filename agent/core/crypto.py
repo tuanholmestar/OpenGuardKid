@@ -76,25 +76,25 @@ def canonicalize_policy_for_verification(policy_data: Dict[str, Any]) -> str:
     """
     Create canonical JSON representation of policy for verification.
     Must match backend's _canonicalize_policy() exactly.
-    """
-    # Backend includes these fields in canonicalization:
-    canonical_fields = [
-        "child_id",
-        "name",
-        "version",
-        "weekday_limit_min",
-        "weekend_limit_min",
-        "group_limits",
-        "schedule_matrix",
-        "app_rules",
-        "blocked_web_categories",
-        "safe_search_enabled",
-    ]
 
-    content = {}
-    for field in canonical_fields:
-        if field in policy_data:
-            content[field] = policy_data[field]
+    The backend canonicalization ALWAYS includes blocked_domains and
+    allowed_domains (defaulting to empty lists), so the agent must do the same
+    to avoid a canonicalization mismatch that would reject valid policies.
+    """
+    content = {
+        "child_id": policy_data.get("child_id"),
+        "name": policy_data.get("name"),
+        "version": policy_data.get("version"),
+        "weekday_limit_min": policy_data.get("weekday_limit_min"),
+        "weekend_limit_min": policy_data.get("weekend_limit_min"),
+        "group_limits": policy_data.get("group_limits"),
+        "schedule_matrix": policy_data.get("schedule_matrix"),
+        "app_rules": policy_data.get("app_rules"),
+        "blocked_web_categories": policy_data.get("blocked_web_categories"),
+        "blocked_domains": policy_data.get("blocked_domains") or [],
+        "allowed_domains": policy_data.get("allowed_domains") or [],
+        "safe_search_enabled": policy_data.get("safe_search_enabled"),
+    }
 
     # Sort keys for deterministic JSON, use compact separators
     return json.dumps(content, sort_keys=True, separators=(",", ":"))

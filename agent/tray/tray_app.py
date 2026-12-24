@@ -115,6 +115,23 @@ class NotificationDispatcher:
             message or "Phụ huynh đã tạm khóa thiết bị này.",
         )
 
+    def notify_access_request_resolved(
+        self,
+        request_type_label: str,
+        status: str,
+        parent_reply: Optional[str] = None,
+    ) -> None:
+        """Notify the child that a submitted access request was approved/rejected."""
+        if status == "approved":
+            title = "OpenGuard Kids — Yêu cầu đã được đồng ý"
+            message = f"Yêu cầu {request_type_label} của bạn đã được Bố/Mẹ đồng ý."
+        else:
+            title = "OpenGuard Kids — Yêu cầu đã bị từ chối"
+            message = f"Yêu cầu {request_type_label} của bạn đã được Bố/Mẹ từ chối."
+        if parent_reply:
+            message += f" Phản hồi: {parent_reply}"
+        self.notify(title, message)
+
 
 def _create_shield_icon_image():
     """Generate a simple 64x64 shield icon image without external asset files."""

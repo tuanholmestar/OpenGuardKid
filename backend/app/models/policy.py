@@ -13,6 +13,7 @@ from backend.app.models.types import UTCDateTime, utc_now
 from backend.app.models.validators import (
     validate_app_rules_json,
     validate_blocked_web_categories_json,
+    validate_domains_json,
     validate_group_limits_json,
     validate_schedule_matrix_json,
 )
@@ -61,6 +62,8 @@ class Policy(Base):
     app_rules_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     blocked_web_categories_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     safe_search_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    blocked_domains_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    allowed_domains_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     created_by_parent_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("parents.id", ondelete="SET NULL"), nullable=True
     )
@@ -87,3 +90,11 @@ class Policy(Base):
     @validates("blocked_web_categories_json")
     def validate_blocked_web_categories(self, _key: str, value: Any) -> list[str]:
         return validate_blocked_web_categories_json(value)
+
+    @validates("blocked_domains_json")
+    def validate_blocked_domains(self, _key: str, value: Any) -> list[str]:
+        return validate_domains_json(value)
+
+    @validates("allowed_domains_json")
+    def validate_allowed_domains(self, _key: str, value: Any) -> list[str]:
+        return validate_domains_json(value)

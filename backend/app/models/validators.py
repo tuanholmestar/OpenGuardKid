@@ -120,3 +120,63 @@ def validate_blocked_web_categories_json(value: Any) -> list[str]:
         normalized.append(cleaned)
 
     return normalized
+
+
+def _sanitize_domain(raw: str) -> str:
+    """Normalize input to bare lowercase domain (NT2: no URL paths, schemes, or query strings)."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" in text:
+        from urllib.parse import urlparse
+
+        text = urlparse(text).hostname or ""
+    else:
+        text = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if ":" in text and not text.startswith("["):
+            text = text.split(":", 1)[0]
+    return text.strip(".").lower()
+
+
+def _is_valid_domain_label(domain: str) -> bool:
+    if not domain or len(domain) > 253:
+        return False
+    if domain.startswith(".") or domain.endswith("."):
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not label or len(label) > 63:
+            return False
+        if label.startswith("-") or label.endswith("-"):
+            return False
+        if not all(c.isalnum() or c == "-" for c in label):
+            return False
+    return True
+
+
+def validate_domains_json(value: Any) -> list[str]:
+    """Validate Policy.blocked_domains_json / allowed_domains_json as unique bare domains."""
+    if not isinstance(value, list):
+        raise ValueError("domains_json must be a JSON array.")
+
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in value:
+        if type(item) is not str:
+            raise ValueError("Each domain entry must be a string.")
+        raw = item.strip()
+        if not raw:
+            raise ValueError("Domain entry must not be empty.")
+        if "://" in raw or "/" in raw or "?" in raw or "#" in raw:
+            raise ValueError(f"Domain entry must be a bare domain, not a URL/path: {item}")
+        cleaned = _sanitize_domain(raw)
+        if not _is_valid_domain_label(cleaned):
+            raise ValueError(f"Invalid domain: {item}. Use a bare domain (e.g. example.com).")
+        if cleaned in seen:
+            raise ValueError(f"Duplicate domain: {cleaned}")
+        seen.add(cleaned)
+        normalized.append(cleaned)
+
+    return normalized

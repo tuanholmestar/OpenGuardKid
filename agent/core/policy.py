@@ -39,6 +39,8 @@ class AgentPolicy:
     app_rules: Tuple[Dict[str, Any], ...] = field(default_factory=tuple)
     blocked_web_categories: Tuple[str, ...] = field(default_factory=tuple)
     safe_search_enabled: bool = True
+    blocked_domains: Tuple[str, ...] = field(default_factory=tuple)
+    allowed_domains: Tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
     def from_backend_payload(
@@ -159,6 +161,17 @@ class AgentPolicy:
         if type(safe_search) is not bool:
             raise ValueError("safe_search_enabled phải là boolean.")
 
+        raw_blocked_domains = data.get("blocked_domains") or []
+        if not isinstance(raw_blocked_domains, list) or any(
+            not isinstance(item, str) for item in raw_blocked_domains
+        ):
+            raise ValueError("blocked_domains phải là danh sách chuỗi.")
+        raw_allowed_domains = data.get("allowed_domains") or []
+        if not isinstance(raw_allowed_domains, list) or any(
+            not isinstance(item, str) for item in raw_allowed_domains
+        ):
+            raise ValueError("allowed_domains phải là danh sách chuỗi.")
+
         return cls(
             policy_id=policy_id.strip(),
             timezone=timezone_name,
@@ -172,6 +185,8 @@ class AgentPolicy:
             app_rules=tuple(dict(rule) for rule in raw_app_rules),
             blocked_web_categories=tuple(raw_categories),
             safe_search_enabled=safe_search,
+            blocked_domains=tuple(raw_blocked_domains),
+            allowed_domains=tuple(raw_allowed_domains),
         )
 
     @staticmethod
@@ -238,6 +253,8 @@ class AgentPolicy:
             "app_rules": [dict(rule) for rule in self.app_rules],
             "blocked_web_categories": list(self.blocked_web_categories),
             "safe_search_enabled": self.safe_search_enabled,
+            "blocked_domains": list(self.blocked_domains),
+            "allowed_domains": list(self.allowed_domains),
         }
 
     def format_in_timezone(self, instant: datetime) -> str:
