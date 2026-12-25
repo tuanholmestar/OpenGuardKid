@@ -70,4 +70,5 @@ class AuditAction:
     PARENT_LOGIN = "parent_login"
     PARENT_LOGOUT = "parent_logout"
     PARENT_REGISTERED = "parent_registered"
+    DELETE_CHILD_DATA = "delete_child_data"
 

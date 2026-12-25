@@ -23,6 +23,12 @@ let patchedPolicy;
 let patchStatus;
 let activateStatus;
 let networkFail;
+let activePolicyStatus;
+let dailyUsagePayload;
+let topAppsPayload;
+let topDomainsPayload;
+let quotaUsagePayload;
+let deleteChildDataStatus;
 
 function jsonResponse(body, status = 200) {
   return {
@@ -41,6 +47,12 @@ function seed() {
   patchStatus = 200;
   activateStatus = 200;
   networkFail = false;
+  activePolicyStatus = 200;
+  dailyUsagePayload = { daily_usage: [], today_minutes: 0 };
+  topAppsPayload = { top_apps: [] };
+  topDomainsPayload = { top_domains: [] };
+  quotaUsagePayload = undefined;
+  deleteChildDataStatus = 200;
 }
 
 function installFetchStub() {
@@ -91,22 +103,44 @@ function installFetchStub() {
       return jsonResponse({ logs: [] });
     }
     if (method === 'GET' && /^\/children\/child-1\/policies\/active$/.test(path)) {
+      if (activePolicyStatus !== 200) {
+        return jsonResponse({ detail: 'No active policy found' }, activePolicyStatus);
+      }
       return jsonResponse({ policy: activePolicy, hmac_signature: 'sig' });
     }
-    if (method === 'GET' && /^\/children\/child-1\/access-requests\?/.test(path)) {
+    if (method === 'GET' && /^\/(?:children\/child-1\/)?access-requests\?/.test(path)) {
       return jsonResponse({ requests: [] });
     }
     if (method === 'GET' && /^\/reports\/usage\/daily\?/.test(path)) {
-      return jsonResponse({ daily_usage: [], today_minutes: 0 });
+      return jsonResponse(dailyUsagePayload);
     }
     if (method === 'GET' && /^\/reports\/top-apps\?/.test(path)) {
-      return jsonResponse({ top_apps: [] });
+      return jsonResponse(topAppsPayload);
     }
     if (method === 'GET' && /^\/reports\/top-domains\?/.test(path)) {
-      return jsonResponse({ top_domains: [] });
+      return jsonResponse(topDomainsPayload);
     }
     if (method === 'GET' && /^\/reports\/blocked-count\?/.test(path)) {
       return jsonResponse({ blocked_count: 0 });
+    }
+    if (
+      quotaUsagePayload !== undefined &&
+      method === 'GET' &&
+      /^\/reports\/quota-usage\?/.test(path)
+    ) {
+      return jsonResponse(quotaUsagePayload);
+    }
+    if (method === 'PATCH' && /^\/access-requests\/[^?]+\?/.test(path)) {
+      return jsonResponse({ id: 'req-1', status: 'approved' });
+    }
+    if (method === 'DELETE' && /^\/reports\/children\/child-1\/data$/.test(path)) {
+      if (deleteChildDataStatus !== 200) {
+        return jsonResponse({ detail: 'Not found' }, deleteChildDataStatus);
+      }
+      return jsonResponse({ deleted_events: 4 });
+    }
+    if (method === 'POST' && path === '/reports/retention/run') {
+      return jsonResponse({ deleted_count: 0 });
     }
     if (method === 'PATCH' && /^\/children\/child-1\/policies\/[^/]+$/.test(path)) {
       if (patchStatus !== 200) return jsonResponse({ detail: 'patch failed' }, patchStatus);
@@ -314,4 +348,129 @@ test('real mode hydrates device online/offline, active policy version/status, an
   assert.equal(polled.childId, CHILD);
   assert.equal(polled.online, true);
   assert.equal(polled.policyVersion, 1);
+});
+
+test('real mode hydrates daily_usage (duration_min), top_apps (app + duration_min), top_domains (count -> unit: queries), and quota-usage (used_today_min + bonus_today_min)', async () => {
+  dailyUsagePayload = {
+    daily_usage: [
+      { date: '2026-12-20', duration_min: 42.4 },
+      { date: '2026-12-21', duration_min: 67.6, limit: 120 },
+    ],
+  };
+  topAppsPayload = {
+    top_apps: [
+      { app: 'chrome.exe', duration_min: 55.4 },
+      { app: 'Scratch.exe', duration_min: 23.8, group: 'Học tập' },
+    ],
+  };
+  topDomainsPayload = {
+    top_domains: [
+      { domain: 'vio.edu.vn', count: 18, category: 'Giáo dục' },
+      { domain: 'olm.vn', minutes: 25, category: 'Giáo dục' },
+    ],
+  };
+  quotaUsagePayload = {
+    used_today_min: 67.6,
+    bonus_today_min: 15,
+  };
+
+  const state = await apiClient.getDashboardState({ fullName: 'Trần Minh' });
+  const child = state.children[0];
+
+  assert.equal(child.usedTodayMin, 68);
+  assert.equal(child.bonusTodayMin, 15);
+  assert.equal(child.dailyLimitMin, 90 + 15);
+
+  assert.deepEqual(child.report.dailyUsage, [
+    { day: '2026-12-20', minutes: 42, limit: 90 },
+    { day: '2026-12-21', minutes: 68, limit: 120 },
+  ]);
+
+  assert.deepEqual(child.report.topApps, [
+    { name: 'chrome.exe', group: 'Khác', minutes: 55 },
+    { name: 'Scratch.exe', group: 'Học tập', minutes: 24 },
+  ]);
+
+  assert.deepEqual(child.report.topDomains, [
+    { domain: 'vio.edu.vn', category: 'Giáo dục', minutes: 18, unit: 'queries' },
+    { domain: 'olm.vn', category: 'Giáo dục', minutes: 25, unit: 'minutes' },
+  ]);
+});
+
+test('fetchCustomDomainsReal maps HTTP 404 on /policies/active cleanly to Vietnamese 409 ApiError', async () => {
+  activePolicyStatus = 404;
+
+  await assert.rejects(
+    () => apiClient.addCustomDomain(CHILD, DEVICE, { domain: 'example.com', mode: 'block' }),
+    (err) =>
+      err instanceof ApiError &&
+      err.status === 409 &&
+      err.message.includes('chưa có policy') &&
+      !err.message.includes('No active policy found')
+  );
+
+  await assert.rejects(
+    () => apiClient.toggleCustomDomain(CHILD, DEVICE, 'dom:blocked:roblox.com'),
+    (err) => err instanceof ApiError && err.status === 409
+  );
+
+  await assert.rejects(
+    () => apiClient.deleteCustomDomain(CHILD, DEVICE, 'dom:blocked:roblox.com'),
+    (err) => err instanceof ApiError && err.status === 409
+  );
+
+  assert.equal(calls('PATCH').length, 0);
+  assert.equal(calls('POST').length, 0);
+});
+
+test('real respondToRequest sends parent_reply query param when non-empty and omits when blank', async () => {
+  await apiClient.respondToRequest(CHILD, 'req-101', 'approve', 'Làm bài tốt nhé con!');
+  let patch = lastCall('PATCH');
+  assert.ok(patch, 'must PATCH /access-requests/:id');
+  const urlWithReply = new URL(patch.path, 'http://localhost');
+  assert.equal(urlWithReply.pathname, '/access-requests/req-101');
+  assert.equal(urlWithReply.searchParams.get('status'), 'approved');
+  assert.equal(urlWithReply.searchParams.get('parent_reply'), 'Làm bài tốt nhé con!');
+
+  await apiClient.respondToRequest(CHILD, 'req-102', 'reject', '   ');
+  patch = lastCall('PATCH');
+  const urlWithoutReply = new URL(patch.path, 'http://localhost');
+  assert.equal(urlWithoutReply.pathname, '/access-requests/req-102');
+  assert.equal(urlWithoutReply.searchParams.get('status'), 'rejected');
+  assert.equal(urlWithoutReply.searchParams.has('parent_reply'), false);
+});
+
+test('real deleteChildData calls per-child DELETE /reports/children/:id/data and falls back to /reports/retention/run only on 404', async () => {
+  await apiClient.deleteChildData(CHILD, DEVICE);
+  assert.equal(
+    calls('DELETE', (c) => c.path === '/reports/children/child-1/data').length,
+    1
+  );
+  assert.equal(
+    calls('POST', (c) => c.path === '/reports/retention/run').length,
+    0
+  );
+
+  fetchCalls = [];
+  deleteChildDataStatus = 404;
+  await apiClient.deleteChildData(CHILD, DEVICE);
+  assert.equal(
+    calls('DELETE', (c) => c.path === '/reports/children/child-1/data').length,
+    1
+  );
+  assert.equal(
+    calls('POST', (c) => c.path === '/reports/retention/run').length,
+    1
+  );
+});
+
+test('real mode caches lastRealSessionUser so mutations preserve state.parentName', async () => {
+  const initial = await apiClient.getDashboardState({ fullName: 'Nguyễn Thị Lan' });
+  assert.equal(initial.parentName, 'Nguyễn Thị Lan');
+
+  const afterMutation = await apiClient.addCustomDomain(CHILD, DEVICE, {
+    domain: 'facebook.com',
+    mode: 'block',
+  });
+  assert.equal(afterMutation.state.parentName, 'Nguyễn Thị Lan');
 });

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   ChevronDown,
@@ -35,6 +36,11 @@ export default function ChildView({
   const [feedback, setFeedback] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
 
+  useEffect(() => {
+    setFeedback(null);
+    setReason('');
+  }, [activeChild.id]);
+
   const remaining = Math.max(0, activeChild.dailyLimitMin - activeChild.usedTodayMin);
   const pctUsed =
     activeChild.dailyLimitMin > 0
@@ -67,9 +73,9 @@ export default function ChildView({
       );
       if (res.state) onStateChange(res.state);
       setReason('');
-      setFeedback('Đã gửi lời nhắn tới Bố/Mẹ rồi nhé!');
+      setFeedback({ type: 'success', text: 'Đã gửi lời nhắn tới Bố/Mẹ rồi nhé!' });
     } catch (err) {
-      setFeedback(err.message);
+      setFeedback({ type: 'error', text: err.message || 'Không gửi được lời nhắn.' });
     } finally {
       setSubmitting(false);
     }
@@ -275,9 +281,20 @@ export default function ChildView({
           )}
 
           {!isReal && feedback && (
-            <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-xs sm:text-sm font-bold text-emerald-950 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{feedback}</span>
+            <div
+              role={feedback.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-2xl border p-3 text-xs sm:text-sm font-bold flex items-center gap-2 ${
+                feedback.type === 'error'
+                  ? 'bg-rose-50 border-rose-300 text-rose-900'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+              }`}
+            >
+              {feedback.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              )}
+              <span>{feedback.text}</span>
             </div>
           )}
 

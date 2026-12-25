@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   Check,
   Clock,
@@ -8,6 +9,7 @@ import {
   ShieldCheck,
   Sparkles,
   UserPlus,
+  X,
 } from 'lucide-react';
 import PlayfulMascot, { FloatingClouds } from '../components/PlayfulMascot';
 
@@ -48,11 +50,18 @@ export default function LandingPage({
   onLogout,
 }) {
   const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState('');
 
   const handleQuickDemo = async () => {
     setDemoLoading(true);
+    setDemoError('');
     try {
       await onDemoLogin();
+    } catch (err) {
+      setDemoError(
+        err?.message ||
+          'Không thể mở chế độ dùng thử (Demo) lúc này. Vui lòng đăng nhập hoặc đăng ký tài khoản.'
+      );
     } finally {
       setDemoLoading(false);
     }
@@ -165,6 +174,26 @@ export default function LandingPage({
               </>
             )}
           </div>
+
+          {demoError && (
+            <div
+              role="alert"
+              className="max-w-md mx-auto rounded-2xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-bold text-rose-900 flex items-center justify-between gap-2 text-left"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{demoError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDemoError('')}
+                className="opacity-60 hover:opacity-100 shrink-0"
+                aria-label="Đóng thông báo lỗi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </section>
 
         {/* 3 Concise Visual Feature Cards */}

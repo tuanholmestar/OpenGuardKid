@@ -486,6 +486,142 @@ class TestDevicesCommands:
         db_session.refresh(device)
         assert device.paused_until is not None
 
+    def test_command_pause_2h_then_unlock_clears_paused_until(self, client, db_session):
+        """pause_2h -> unlock clears paused_until as well as lock state."""
+        headers, child_id = _create_test_setup(client, db_session, "pauseunlock@example.com")
+        device = Device(id="pause-unlock-dev", child_id=child_id, name="Pause Unlock Device", device_token_hash="hash-pu")
+        db_session.add(device)
+        db_session.commit()
+
+        pause_resp = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "pause_2h",
+        }, headers=headers)
+        assert pause_resp.status_code == 200
+        db_session.refresh(device)
+        assert device.paused_until is not None
+
+        status_paused = client.get(f"/devices/{device.id}/status?child_id={child_id}", headers=headers)
+        assert status_paused.status_code == 200
+        assert status_paused.json()["paused_until"] is not None
+
+        unlock_resp = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "unlock",
+        }, headers=headers)
+        assert unlock_resp.status_code == 200
+
+        db_session.refresh(device)
+        assert device.is_locked is False
+        assert device.lock_message is None
+        assert device.paused_until is None
+
+        status_unlocked = client.get(f"/devices/{device.id}/status?child_id={child_id}", headers=headers)
+        assert status_unlocked.status_code == 200
+        assert status_unlocked.json()["paused_until"] is None
+        assert status_unlocked.json()["is_locked"] is False
+
+    def test_command_pause_2h_then_lock_clears_paused_until(self, client, db_session):
+        """pause_2h -> lock clears stale paused_until while setting lock state."""
+        headers, child_id = _create_test_setup(client, db_session, "pauselock@example.com")
+        device = Device(id="pause-lock-dev", child_id=child_id, name="Pause Lock Device", device_token_hash="hash-pl")
+        db_session.add(device)
+        db_session.commit()
+
+        pause_resp = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "pause_2h",
+        }, headers=headers)
+        assert pause_resp.status_code == 200
+        db_session.refresh(device)
+        assert device.paused_until is not None
+
+        lock_resp = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "lock",
+            "message": "Emergency bedtime lock",
+        }, headers=headers)
+        assert lock_resp.status_code == 200
+
+        db_session.refresh(device)
+        assert device.is_locked is True
+        assert device.lock_message == "Emergency bedtime lock"
+        assert device.paused_until is None
+
+    def test_command_bonus_15m_persists_in_children_and_quota_usage(self, client, db_session):
+        """bonus_15m persists daily bonus minutes and reflects in GET /children and GET /reports/quota-usage."""
+        from backend.app.models import Policy
+
+        headers, child_id = _create_test_setup(client, db_session, "bonuspersist@example.com")
+        device = Device(id="bonus-persist-dev", child_id=child_id, name="Bonus Persist Device", device_token_hash="hash-bp")
+        policy = Policy(
+            id="bonus-persist-pol",
+            child_id=child_id,
+            name="Bonus Policy",
+            version=1,
+            is_active=True,
+            weekday_limit_min=60,
+            weekend_limit_min=120,
+        )
+        db_session.add_all([device, policy])
+        db_session.commit()
+
+        now = datetime.now(timezone.utc)
+        base_limit = policy.weekday_limit_min if now.weekday() < 5 else policy.weekend_limit_min
+
+        # Before bonus_15m
+        initial_quota = client.get(f"/reports/quota-usage?child_id={child_id}", headers=headers)
+        assert initial_quota.status_code == 200
+        assert initial_quota.json()["bonus_today_min"] == 0
+        assert initial_quota.json()["limit_min"] == base_limit
+
+        # First bonus_15m (+15 min)
+        resp1 = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "bonus_15m",
+        }, headers=headers)
+        assert resp1.status_code == 200
+
+        children_resp = client.get("/children", headers=headers)
+        assert children_resp.status_code == 200
+        child_item = next(c for c in children_resp.json()["children"] if c["id"] == child_id)
+        assert child_item["bonus_today_min"] == 15
+
+        quota_resp = client.get(f"/reports/quota-usage?child_id={child_id}", headers=headers)
+        assert quota_resp.status_code == 200
+        quota_data = quota_resp.json()
+        assert quota_data["bonus_today_min"] == 15
+        assert quota_data["limit_min"] == base_limit + 15
+        assert quota_data["remaining_min"] == base_limit + 15
+
+        # Second bonus_15m (+30 min cumulative today)
+        resp2 = client.post(f"/devices/{device.id}/commands", json={
+            "child_id": child_id,
+            "command": "bonus_15m",
+        }, headers=headers)
+        assert resp2.status_code == 200
+
+        children_resp2 = client.get("/children", headers=headers)
+        child_item2 = next(c for c in children_resp2.json()["children"] if c["id"] == child_id)
+        assert child_item2["bonus_today_min"] == 30
+
+        quota_resp2 = client.get(f"/reports/quota-usage?child_id={child_id}", headers=headers)
+        assert quota_resp2.json()["bonus_today_min"] == 30
+        assert quota_resp2.json()["limit_min"] == base_limit + 30
+
+        # Simulate day rollover: stale bonus from yesterday resets to 0 on read and next grant
+        child_row = db_session.get(Child, child_id)
+        child_row.bonus_date = (now - timedelta(days=1)).date()
+        db_session.commit()
+
+        children_next_day = client.get("/children", headers=headers)
+        child_next_day = next(c for c in children_next_day.json()["children"] if c["id"] == child_id)
+        assert child_next_day["bonus_today_min"] == 0
+
+        quota_next_day = client.get(f"/reports/quota-usage?child_id={child_id}", headers=headers)
+        assert quota_next_day.json()["bonus_today_min"] == 0
+        assert quota_next_day.json()["limit_min"] == base_limit
+
     def test_command_wrong_child_id(self, client, db_session):
         """Command with wrong child_id returns 404."""
         headers, child_id = _create_test_setup(client, db_session, "wrongchildcmd@example.com")

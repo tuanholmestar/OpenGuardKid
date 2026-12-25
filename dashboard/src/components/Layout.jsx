@@ -92,10 +92,16 @@ export default function Layout({
   useEffect(() => {
     if (pairingModal?.open) {
       setPairChildId(pairingModal.childId || activeChild?.id || state.children[0]?.id || '');
+      setGeneratedCode(null);
+      setCountdownSec(0);
+      setPairDeviceName('');
+      setVerifyCodeInput('');
+      setCopiedCode(false);
       setPairingFeedback(null);
       setShowManualVerify(false);
     }
-  }, [pairingModal?.open, pairingModal?.childId, activeChild?.id, state.children]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairingModal?.open, pairingModal?.childId]);
 
   useEffect(() => {
     if (!generatedCode || countdownSec <= 0) return undefined;
@@ -147,8 +153,9 @@ export default function Layout({
     setPairingFeedback(null);
     try {
       const res = await apiClient.verifyPairingCode(pairChildId, verifyCodeInput);
-      if (res.state) onStateChange(res.state);
-      if (res.device) {
+      if (res.state) {
+        onStateChange(res.state, pairChildId, res.device?.id);
+      } else if (res.device) {
         onSelectContext(pairChildId, res.device.id);
       }
       setPairingFeedback({
@@ -447,7 +454,13 @@ export default function Layout({
                     </label>
                     <select
                       value={pairChildId}
-                      onChange={(e) => setPairChildId(e.target.value)}
+                      onChange={(e) => {
+                        setPairChildId(e.target.value);
+                        setGeneratedCode(null);
+                        setCountdownSec(0);
+                        setCopiedCode(false);
+                        setPairingFeedback(null);
+                      }}
                       className="w-full rounded-2xl border-2 border-slate-200 bg-amber-50/40 px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
                     >
                       {state.children.map((c) => (

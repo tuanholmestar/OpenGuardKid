@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
-from backend.app.models import Device, Child
+from backend.app.models import Device, Child, Event, Policy
+from backend.app.api.children import get_effective_bonus_today_min
 from backend.app.schemas.devices import (
     DeviceCommandRequest,
     DeviceCommandResponse,
@@ -282,11 +283,19 @@ def send_device_command(
     if device.child_id != data.child_id:
         raise HTTPException(status_code=404, detail="Device not found")
 
+    child = db.get(Child, device.child_id)
+    if not child:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    now = datetime.now(timezone.utc)
+    today = now.date()
+
     # Store old values for audit log
     old_value = {
         "is_locked": device.is_locked,
         "lock_message": device.lock_message,
         "paused_until": device.paused_until.isoformat() if device.paused_until else None,
+        "bonus_today_min": get_effective_bonus_today_min(child, today),
     }
 
     # Execute command
@@ -295,20 +304,42 @@ def send_device_command(
             raise HTTPException(status_code=422, detail="Message required for lock command")
         device.is_locked = True
         device.lock_message = data.message
+        device.paused_until = None
         feedback_title = "Device Locked"
         feedback_detail = f"Device '{device.name}' has been locked. {data.message}"
     elif data.command == "unlock":
         device.is_locked = False
         device.lock_message = None
+        device.paused_until = None
         feedback_title = "Device Unlocked"
         feedback_detail = f"Device '{device.name}' has been unlocked."
     elif data.command == "bonus_15m":
-        # This would typically be handled by the child's bonus logic
-        # For now, we just acknowledge
+        if child.bonus_date == today:
+            child.bonus_today_min = int(child.bonus_today_min or 0) + 15
+        else:
+            child.bonus_today_min = 15
+            child.bonus_date = today
+
+        active_policy = db.execute(
+            select(Policy).where(Policy.child_id == child.id, Policy.is_active == True)  # noqa: E712
+        ).scalar_one_or_none()
+        if active_policy is not None:
+            db.add(
+                Event(
+                    ts=now,
+                    device_id=device.id,
+                    child_id=child.id,
+                    type="override_granted",
+                    subject="bonus_15m",
+                    duration_sec=900,
+                    policy_id=active_policy.id,
+                )
+            )
+
         feedback_title = "Bonus Time Granted"
         feedback_detail = f"15 minutes bonus time granted for device '{device.name}'."
     elif data.command == "pause_2h":
-        device.paused_until = datetime.now(timezone.utc) + timedelta(hours=2)
+        device.paused_until = now + timedelta(hours=2)
         feedback_title = "Device Paused"
         feedback_detail = f"Device '{device.name}' paused for 2 hours."
     else:
@@ -316,12 +347,14 @@ def send_device_command(
 
     db.commit()
     db.refresh(device)
+    db.refresh(child)
 
     # Audit log
     new_value = {
         "is_locked": device.is_locked,
         "lock_message": device.lock_message,
         "paused_until": device.paused_until.isoformat() if device.paused_until else None,
+        "bonus_today_min": get_effective_bonus_today_min(child, today),
     }
     from backend.app.services.audit_log import create_audit_log
     from backend.app.schemas.audit_log import AuditAction
@@ -337,7 +370,7 @@ def send_device_command(
 
     # Create command record for tracking and Agent acknowledgement
     command_id = secrets.token_urlsafe(24)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    expires_at = now + timedelta(hours=24)
     command = Command(
         id=command_id,
         device_id=device.id,

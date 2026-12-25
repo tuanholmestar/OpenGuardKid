@@ -12,6 +12,7 @@ const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '
 const STATE_MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 let unauthorizedHandler = null;
+let lastRealSessionUser = null;
 
 export class ApiError extends Error {
   constructor(message, status = 500) {
@@ -216,9 +217,17 @@ function customDomainsToPolicyFields(child) {
 }
 
 async function fetchCustomDomainsReal(childId) {
-  const activeRes = await request(`/children/${encodeURIComponent(childId)}/policies/active`);
+  let activeRes;
+  try {
+    activeRes = await request(`/children/${encodeURIComponent(childId)}/policies/active`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return null;
+    }
+    throw err;
+  }
   const pol = activeRes?.policy;
-  if (!pol) return [];
+  if (!pol) return null;
   return [
     ...(pol.blocked_domains || []).map((d) => ({ id: `dom:blocked:${d}`, domain: d, mode: 'block', note: '', addedAt: '—' })),
     ...(pol.allowed_domains || []).map((d) => ({ id: `dom:allow:${d}`, domain: d, mode: 'allow', note: '', addedAt: '—' })),
@@ -275,7 +284,12 @@ async function saveAndActivatePolicyReal(childId, partialPayload) {
   };
 }
 
-async function hydrateDashboardStateReal(sessionUser) {
+async function hydrateDashboardStateReal(sessionUser = null) {
+  if (sessionUser) {
+    lastRealSessionUser = sessionUser;
+  }
+  const effectiveUser = sessionUser || lastRealSessionUser;
+
   const [childrenRes, devicesRes, auditRes] = await Promise.all([
     request('/children'),
     request('/devices'),
@@ -288,7 +302,7 @@ async function hydrateDashboardStateReal(sessionUser) {
 
   const hydratedChildren = await Promise.all(
     rawChildren.map(async (c) => {
-      const [activePolRes, reqsRes, dailyRes, topAppsRes, topDomainsRes, blockedRes] =
+      const [activePolRes, reqsRes, dailyRes, topAppsRes, topDomainsRes, blockedRes, quotaRes] =
         await Promise.all([
           request(`/children/${encodeURIComponent(c.id)}/policies/active`).catch(() => null),
           request(`/access-requests?child_id=${encodeURIComponent(c.id)}&page=1&page_size=50`).catch(
@@ -298,6 +312,7 @@ async function hydrateDashboardStateReal(sessionUser) {
           request(`/reports/top-apps?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
           request(`/reports/top-domains?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
           request(`/reports/blocked-count?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
+          request(`/reports/quota-usage?child_id=${encodeURIComponent(c.id)}`).catch(() => null),
         ]);
 
       const pol = activePolRes?.policy;
@@ -320,16 +335,24 @@ async function hydrateDashboardStateReal(sessionUser) {
 
       const childDevices = normalizedDevices.filter((d) => d.childId === c.id);
       const dailyList = Array.isArray(dailyRes?.daily_usage) ? dailyRes.daily_usage : [];
+      const usedTodayMin = Math.round(
+        Number(quotaRes?.used_today_min ?? dailyRes?.today_minutes ?? 0)
+      );
+      const bonusTodayMin = Math.round(
+        Number(quotaRes?.bonus_today_min ?? c.bonus_today_min ?? 0)
+      );
       const dailyLimit =
-        (pol?.weekday_limit_min ?? 90) + Number(c.bonus_today_min || 0);
+        quotaRes?.effective_limit_min != null
+          ? Math.round(Number(quotaRes.effective_limit_min))
+          : (pol?.weekday_limit_min ?? 90) + bonusTodayMin;
 
       return {
         id: c.id,
         name: c.name,
         age: c.age ?? 9,
-        usedTodayMin: Number(dailyRes?.today_minutes ?? 0),
+        usedTodayMin,
         dailyLimitMin: dailyLimit,
-        bonusTodayMin: Number(c.bonus_today_min || 0),
+        bonusTodayMin,
         groupUsage: { study: 0, games: 0, entertainment: 0 },
         devices: childDevices,
         requests: (reqsRes?.requests || []).map((r) => ({
@@ -376,18 +399,21 @@ async function hydrateDashboardStateReal(sessionUser) {
           blockedCountWeek: Number(blockedRes?.blocked_count ?? blockedRes?.count ?? 0),
           dailyUsage: dailyList.map((d) => ({
             day: d.day || d.date || '',
-            minutes: Number(d.minutes ?? 0),
+            minutes: Math.round(Number(d.minutes ?? d.duration_min ?? 0)),
             limit: Number(d.limit ?? pol?.weekday_limit_min ?? 90),
           })),
           topApps: (topAppsRes?.top_apps || topAppsRes?.apps || []).map((a) => ({
-            name: a.name || a.subject,
+            name: a.app || a.name || a.subject || 'Không rõ',
             group: a.group || 'Khác',
-            minutes: Number(a.minutes ?? Math.round((a.duration_sec || 0) / 60)),
+            minutes: Math.round(
+              Number(a.minutes ?? a.duration_min ?? Math.round((a.duration_sec || 0) / 60))
+            ),
           })),
           topDomains: (topDomainsRes?.top_domains || topDomainsRes?.domains || []).map((d) => ({
-            domain: d.domain || d.subject,
+            domain: d.domain || d.subject || 'Không rõ',
             category: d.category || 'Chưa phân loại',
-            minutes: Number(d.minutes ?? d.count ?? 0),
+            minutes: Math.round(Number(d.minutes ?? d.count ?? 0)),
+            unit: d.minutes == null && d.count != null ? 'queries' : 'minutes',
           })),
         },
       };
@@ -395,7 +421,7 @@ async function hydrateDashboardStateReal(sessionUser) {
   );
 
   return {
-    parentName: sessionUser?.fullName || 'Phụ huynh',
+    parentName: effectiveUser?.fullName || 'Phụ huynh',
     children: hydratedChildren,
     nt6Allowlist: structuredClone(INITIAL_MOCK_STATE.nt6Allowlist),
     auditLogs: (auditRes?.logs || []).map(normalizeAuditLog),
@@ -615,7 +641,7 @@ export function buildReportCsv(child) {
     ['Top Ung dung', 'Nhom', 'Phut'],
     ...topApps.map((a) => [a.name, a.group, a.minutes]),
     [],
-    ['Top Ten mien cap 2 (NT2)', 'Nhom', 'Phut'],
+    ['Top Ten mien cap 2 (NT2)', 'Nhom', topDomains.some((d) => d.unit === 'queries') ? 'Luot truy cap' : 'Phut'],
     ...topDomains.map((dom) => [dom.domain, dom.category, dom.minutes]),
   ];
 
@@ -743,6 +769,7 @@ export const apiClient = {
     pendingPairingCodes.clear();
     failedLoginCount = 0;
     lockedUntilEpoch = 0;
+    lastRealSessionUser = null;
     writeMockSession(null);
   },
 
@@ -756,12 +783,17 @@ export const apiClient = {
   },
 
   async getSession() {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       try {
         const res = await request('/auth/me');
-        return normalizeUser(res?.user);
+        const user = normalizeUser(res?.user);
+        lastRealSessionUser = user;
+        return user;
       } catch (err) {
-        if (err.status === 401 || err.status === 403) return null;
+        if (err.status === 401 || err.status === 403) {
+          lastRealSessionUser = null;
+          return null;
+        }
         throw err;
       }
     }
@@ -774,7 +806,7 @@ export const apiClient = {
   },
 
   async login({ email, password, totpCode = '' }) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const payload = { email: email.trim(), password };
       if (totpCode && totpCode.trim()) {
         payload.totp_code = totpCode.trim();
@@ -784,6 +816,7 @@ export const apiClient = {
         body: JSON.stringify(payload),
       });
       const user = normalizeUser(res?.user);
+      lastRealSessionUser = user;
       const state = await hydrateDashboardStateReal(user);
       return { user, state };
     }
@@ -846,7 +879,7 @@ export const apiClient = {
       throw new ApiError('Cần xác nhận đồng thuận phụ huynh theo Nghị định 13/2023.', 422);
     }
 
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const res = await request('/auth/register', {
         method: 'POST',
         body: JSON.stringify({
@@ -858,6 +891,7 @@ export const apiClient = {
         }),
       });
       const user = normalizeUser(res?.user);
+      lastRealSessionUser = user;
       const state = await hydrateDashboardStateReal(user);
       return { user, state };
     }
@@ -893,8 +927,12 @@ export const apiClient = {
   },
 
   async logout() {
-    if (!USE_MOCK) {
-      return request('/auth/logout', { method: 'POST' });
+    if (!isMockModeActive()) {
+      try {
+        return await request('/auth/logout', { method: 'POST' });
+      } finally {
+        lastRealSessionUser = null;
+      }
     }
     await delay(80);
     const current = readMockSession();
@@ -939,13 +977,14 @@ export const apiClient = {
     if (!Number.isInteger(numericAge) || numericAge < 1 || numericAge > 18) {
       throw new ApiError('Độ tuổi của trẻ phải là số nguyên từ 1 đến 18 tuổi.', 422);
     }
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const created = await request('/children', {
         method: 'POST',
         body: JSON.stringify({ name: cleanName, age: numericAge }),
       });
+      const childObj = created?.child || created;
       const state = await hydrateDashboardStateReal();
-      return { child: created, state };
+      return { child: childObj, state };
     }
     await delay(140);
     const child = createDefaultChildProfile({ name: cleanName, age: numericAge });
@@ -967,7 +1006,7 @@ export const apiClient = {
     if (!Number.isInteger(numericAge) || numericAge < 1 || numericAge > 18) {
       throw new ApiError('Độ tuổi của trẻ phải là số nguyên từ 1 đến 18 tuổi.', 422);
     }
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const updated = await request(`/children/${encodeURIComponent(childId)}`, {
         method: 'PATCH',
         body: JSON.stringify({ name: cleanName, age: numericAge }),
@@ -989,7 +1028,7 @@ export const apiClient = {
   },
 
   async deleteChild(childId) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       await request(`/children/${encodeURIComponent(childId)}`, { method: 'DELETE' });
       const state = await hydrateDashboardStateReal();
       return { state };
@@ -1015,7 +1054,7 @@ export const apiClient = {
     if (cleanName.length < 2 || cleanName.length > 100) {
       throw new ApiError('Tên thiết bị phải có từ 2 đến 100 ký tự.', 422);
     }
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const updated = await request(`/devices/${encodeURIComponent(deviceId)}`, {
         method: 'PATCH',
         body: JSON.stringify({ name: cleanName }),
@@ -1037,7 +1076,7 @@ export const apiClient = {
   },
 
   async revokeDevice(childId, deviceId) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       await request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
       const state = await hydrateDashboardStateReal();
       return { state };
@@ -1057,7 +1096,7 @@ export const apiClient = {
   },
 
   async generatePairingCode(childId, deviceName) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const res = await request('/pairing/generate', {
         method: 'POST',
         body: JSON.stringify({ child_id: childId, device_name: deviceName.trim() }),
@@ -1101,7 +1140,7 @@ export const apiClient = {
     if (!/^[A-Z0-9]{8}$/.test(normalized)) {
       throw new ApiError('Mã ghép phải gồm đúng 8 ký tự chữ hoặc số.', 422);
     }
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const res = await request('/pairing/verify', {
         method: 'POST',
         body: JSON.stringify({ child_id: childId, code: normalized }),
@@ -1146,7 +1185,7 @@ export const apiClient = {
   },
 
   async sendEmergencyCommand(childId, deviceId, command, message = '') {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const body = { child_id: childId, command };
       if (command === 'lock') {
         body.message = message.trim() || 'Phụ huynh đã tạm khóa máy. Hãy nghỉ ngơi nhé con!';
@@ -1226,9 +1265,14 @@ export const apiClient = {
 
   async respondToRequest(childId, requestId, action, parentReply = '') {
     const statusValue = action === 'approve' ? 'approved' : 'rejected';
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
+      const params = new URLSearchParams({ status: statusValue });
+      const cleanReply = String(parentReply || '').trim();
+      if (cleanReply) {
+        params.set('parent_reply', cleanReply);
+      }
       await request(
-        `/access-requests/${encodeURIComponent(requestId)}?status=${encodeURIComponent(statusValue)}`,
+        `/access-requests/${encodeURIComponent(requestId)}?${params.toString()}`,
         { method: 'PATCH' }
       );
       return { state: await hydrateDashboardStateReal() };
@@ -1281,7 +1325,7 @@ export const apiClient = {
   },
 
   async submitChildRequest(childId, reqType, requestedValue, reason) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       throw new ApiError(
         'Trong API Contract v0.6, POST /access-requests chỉ dành cho Agent (Bearer Device Token). Chế độ mô phỏng Child View trên web hoạt động trong Mock Mode.',
         501
@@ -1316,7 +1360,7 @@ export const apiClient = {
   },
 
   async saveScheduleQuotas(childId, deviceId, quotas, currentChildSnapshot = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const payload = currentChildSnapshot
         ? toPolicyApiPayload(currentChildSnapshot, {
             weekday_limit_min: quotas.weekdayLimitMin,
@@ -1362,7 +1406,7 @@ export const apiClient = {
   async saveScheduleMatrix(childId, deviceId, matrix, currentChildSnapshot = null) {
     const countSlots = (m) => m.reduce((acc, row) => acc + row.reduce((s, v) => s + (v ? 1 : 0), 0), 0);
     const newSlots = countSlots(matrix);
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const payload = currentChildSnapshot
         ? toPolicyApiPayload(currentChildSnapshot, { schedule_matrix: matrix })
         : { schedule_matrix: matrix };
@@ -1399,7 +1443,7 @@ export const apiClient = {
       group: appPayload.group,
       blocked: Boolean(appPayload.blocked),
     };
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const baseApps = currentChildSnapshot ? [newApp, ...currentChildSnapshot.apps] : [newApp];
       const payload = currentChildSnapshot
         ? toPolicyApiPayload(currentChildSnapshot, {
@@ -1440,7 +1484,7 @@ export const apiClient = {
   },
 
   async toggleApp(childId, deviceId, appId, currentChildSnapshot = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const updatedApps = (currentChildSnapshot?.apps || []).map((a) =>
         a.id === appId ? { ...a, blocked: !a.blocked } : a
       );
@@ -1470,7 +1514,7 @@ export const apiClient = {
   },
 
   async deleteApp(childId, deviceId, appId, currentChildSnapshot = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const updatedApps = (currentChildSnapshot?.apps || []).filter((a) => a.id !== appId);
       const payload = toPolicyApiPayload(currentChildSnapshot, {
         app_rules: updatedApps.map((a) => ({
@@ -1511,6 +1555,9 @@ export const apiClient = {
     }
     if (!isMockModeActive()) {
       const current = await fetchCustomDomainsReal(childId);
+      if (current === null) {
+        return applyCustomDomainsReal(childId, []);
+      }
       if (current.some((d) => d.domain === cleanDomain)) {
         throw new ApiError(`Tên miền ${cleanDomain} đã tồn tại trong danh sách.`, 409);
       }
@@ -1550,6 +1597,9 @@ export const apiClient = {
   async toggleCustomDomain(childId, deviceId, domainId) {
     if (!isMockModeActive()) {
       const current = await fetchCustomDomainsReal(childId);
+      if (current === null) {
+        return applyCustomDomainsReal(childId, []);
+      }
       const target = current.find((d) => d.id === domainId);
       if (!target) throw new ApiError('Không tìm thấy tên miền.', 404);
       const nextMode = target.mode === 'block' ? 'allow' : 'block';
@@ -1579,6 +1629,9 @@ export const apiClient = {
   async deleteCustomDomain(childId, deviceId, domainId) {
     if (!isMockModeActive()) {
       const current = await fetchCustomDomainsReal(childId);
+      if (current === null) {
+        return applyCustomDomainsReal(childId, []);
+      }
       const idx = current.findIndex((d) => d.id === domainId);
       if (idx === -1) throw new ApiError('Không tìm thấy tên miền.', 404);
       const removed = current[idx];
@@ -1599,7 +1652,7 @@ export const apiClient = {
   },
 
   async toggleWebCategory(childId, deviceId, categoryId, currentChildSnapshot = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const updatedIds = (currentChildSnapshot?.webCategories || [])
         .map((c) => (c.id === categoryId ? { ...c, blocked: !c.blocked } : c))
         .filter((c) => c.blocked)
@@ -1623,7 +1676,7 @@ export const apiClient = {
   },
 
   async toggleSafeSearch(childId, deviceId, currentChildSnapshot = null) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const payload = toPolicyApiPayload(currentChildSnapshot, {
         safe_search_enabled: !currentChildSnapshot?.safeSearchEnabled,
       });
@@ -1675,7 +1728,7 @@ export const apiClient = {
   },
 
   async getEvents({ childId, deviceId = '', type = 'all', page = 1, pageSize = 50 } = {}) {
-    if (!USE_MOCK) {
+    if (!isMockModeActive()) {
       const params = new URLSearchParams();
       if (childId) params.set('child_id', childId);
       if (type && type !== 'all') params.set('type', type);
@@ -1719,7 +1772,7 @@ export const apiClient = {
   },
 
   async exportReportPdf(childId, childSnapshot = null) {
-    const child = childSnapshot || (USE_MOCK ? findChild(childId) : null);
+    const child = childSnapshot || (isMockModeActive() ? findChild(childId) : null);
     if (!child) throw new ApiError('Chưa có dữ liệu báo cáo để xuất PDF.', 404);
     const lines = [
       'OpenGuardKid - Bao cao minh bach 7 ngay (NT2 & NT5)',
@@ -1729,14 +1782,26 @@ export const apiClient = {
       'Thoi luong theo ngay:',
       ...child.report.dailyUsage.map((d) => `  ${d.day}: ${d.minutes} / ${d.limit} phut`),
       'Top Ten mien cap 2 (Chi luu ten mien goc - NT2):',
-      ...child.report.topDomains.map((dom) => `  - ${dom.domain} (${dom.minutes} phut)`),
+      ...child.report.topDomains.map(
+        (dom) => `  - ${dom.domain} (${dom.minutes} ${dom.unit === 'queries' ? 'luot' : 'phut'})`
+      ),
     ];
     triggerDownload(buildMinimalPdf(lines), `ogk-report-${child.id}.pdf`);
   },
 
   async deleteChildData(childId, deviceId) {
-    if (!USE_MOCK) {
-      await request('/reports/retention/run', { method: 'POST' });
+    if (!isMockModeActive()) {
+      try {
+        await request(`/reports/children/${encodeURIComponent(childId)}/data`, {
+          method: 'DELETE',
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          await request('/reports/retention/run', { method: 'POST' });
+        } else {
+          throw err;
+        }
+      }
       return { state: await hydrateDashboardStateReal() };
     }
     await delay(180);

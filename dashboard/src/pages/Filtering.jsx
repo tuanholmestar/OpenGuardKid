@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AppWindow,
@@ -80,6 +80,14 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const customDomains = activeChild.customDomains || [];
 
+  useEffect(() => {
+    setBanner(null);
+    setSearchQuery('');
+    setShowAddApp(false);
+    setFormError('');
+    setDomainInput('');
+  }, [activeChild.id]);
+
   const filteredApps = activeChild.apps.filter((app) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -102,9 +110,8 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
     setSubmittingApp(true);
     try {
       const effectiveHash = sha256.trim() || generateRandomSha256();
-      const cleanExe = processName.trim().endsWith('.exe')
-        ? processName.trim()
-        : `${processName.trim()}.exe`;
+      const trimmedExe = processName.trim();
+      const cleanExe = /\.exe$/i.test(trimmedExe) ? trimmedExe : `${trimmedExe}.exe`;
 
       const res = await apiClient.addApp(
         activeChild.id,

@@ -489,3 +489,144 @@ class TestDeviceAccessRequestStatus:
                               headers={"Authorization": "Bearer rep-token"})
         assert response.status_code == 200
         assert response.json()["requests"] == []
+
+
+class TestChildDataDeletion:
+    """Tests for DELETE /reports/children/{child_id}/data."""
+
+    def test_delete_child_data_deletes_only_target_child_events_and_logs_audit(self, client, db_session):
+        headers, child1, device1, policy1 = _setup(db_session, client)
+
+        # Create a sibling child under the same parent with its own device, policy, and events
+        child2 = Child(id="rep-child-sibling", parent_id=child1.parent_id, name="Sibling Child", age=11)
+        device2 = Device(
+            id="rep-dev-sibling",
+            child_id=child2.id,
+            name="Sibling Device",
+            device_token_hash=_hash_token("sibling-token"),
+            is_active=True,
+        )
+        policy2 = Policy(
+            id="rep-pol-sibling",
+            child_id=child2.id,
+            name="Sibling Policy",
+            version=1,
+            is_active=True,
+            weekday_limit_min=90,
+            weekend_limit_min=150,
+        )
+        db_session.add_all([child2, device2, policy2])
+        db_session.commit()
+
+        base_ts = datetime(2026, 12, 20, 10, 0, 0, tzinfo=timezone.utc)
+        for i in range(3):
+            db_session.add(
+                Event(
+                    ts=base_ts + timedelta(minutes=i),
+                    device_id=device1.id,
+                    child_id=child1.id,
+                    type="app_start",
+                    subject=f"Child1App{i}",
+                    duration_sec=120,
+                    policy_id=policy1.id,
+                )
+            )
+        for j in range(2):
+            db_session.add(
+                Event(
+                    ts=base_ts + timedelta(minutes=10 + j),
+                    device_id=device2.id,
+                    child_id=child2.id,
+                    type="domain_query",
+                    subject=f"sibling{j}.edu.vn",
+                    duration_sec=0,
+                    policy_id=policy2.id,
+                )
+            )
+        db_session.commit()
+
+        resp = client.delete(f"/reports/children/{child1.id}/data", headers=headers)
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "deleted_events": 3,
+            "child_id": child1.id,
+        }
+
+        # Target child events are deleted; sibling child events remain intact
+        assert db_session.query(Event).filter(Event.child_id == child1.id).count() == 0
+        assert db_session.query(Event).filter(Event.child_id == child2.id).count() == 2
+
+        # Child profile itself still exists
+        assert db_session.get(Child, child1.id) is not None
+
+        # AuditLog entry recorded with action="delete_child_data"
+        audit_resp = client.get("/audit-logs?action=delete_child_data", headers=headers)
+        assert audit_resp.status_code == 200
+        logs = audit_resp.json()["logs"]
+        assert len(logs) == 1
+        assert logs[0]["action"] == "delete_child_data"
+        assert logs[0]["target_type"] == "child"
+        assert logs[0]["target_id"] == child1.id
+        assert logs[0]["child_id"] == child1.id
+        assert logs[0]["new_value"]["deleted_events"] == 3
+
+    def test_delete_child_data_requires_csrf(self, client, db_session):
+        headers, child, device, policy = _setup(db_session, client)
+        db_session.add(
+            Event(
+                ts=datetime.now(timezone.utc),
+                device_id=device.id,
+                child_id=child.id,
+                type="app_start",
+                subject="KeepApp",
+                duration_sec=60,
+                policy_id=policy.id,
+            )
+        )
+        db_session.commit()
+
+        # Omit X-CSRF-Token header
+        resp = client.delete(
+            f"/reports/children/{child.id}/data",
+            headers={"Origin": ALLOWED_ORIGIN},
+        )
+        assert resp.status_code == 403
+        assert db_session.query(Event).filter(Event.child_id == child.id).count() == 1
+
+    def test_delete_child_data_blocks_cross_parent_idor_with_404(self, client, db_session):
+        headers_a, child_a, device_a, policy_a = _setup(db_session, client)
+        db_session.add(
+            Event(
+                ts=datetime.now(timezone.utc),
+                device_id=device_a.id,
+                child_id=child_a.id,
+                type="app_start",
+                subject="ParentAApp",
+                duration_sec=60,
+                policy_id=policy_a.id,
+            )
+        )
+        db_session.commit()
+
+        # Register and authenticate as Parent B on an isolated TestClient
+        client_b = TestClient(client.app)
+        client_b.post(
+            "/auth/register",
+            json={
+                "full_name": "Other Parent B",
+                "email": "parent-b-idor@example.com",
+                "password": "OtherParentPass123",
+                "confirm_password": "OtherParentPass123",
+                "consent_accepted": True,
+            },
+            headers={"Origin": ALLOWED_ORIGIN},
+        )
+        csrf_b = client_b.cookies.get("ogk_csrf", "")
+        headers_b = {"Origin": ALLOWED_ORIGIN, "X-CSRF-Token": csrf_b}
+
+        resp = client_b.delete(f"/reports/children/{child_a.id}/data", headers=headers_b)
+        assert resp.status_code == 404
+        assert "Child not found" in resp.json()["detail"]
+
+        # Parent A's child events must NOT be deleted
+        assert db_session.query(Event).filter(Event.child_id == child_a.id).count() == 1

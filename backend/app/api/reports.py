@@ -1,7 +1,7 @@
 """Reports API routes for the Dashboard."""
 
-from fastapi import APIRouter, Depends, Query, HTTPException
-from sqlalchemy import select, func, and_, case, extract
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
+from sqlalchemy import select, func, and_, case, extract, delete
 from sqlalchemy.orm import Session
 from datetime import datetime, date, timezone, timedelta
 from typing import Optional, List, Dict, Any
@@ -9,8 +9,11 @@ from typing import Optional, List, Dict, Any
 from backend.app.core.database import get_db
 from backend.app.models import Event, Child, Policy, Device, AccessRequest
 from backend.app.api.auth import get_current_parent, require_csrf
+from backend.app.api.children import get_effective_bonus_today_min
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
 from backend.app.services.retention import run_retention
+from backend.app.services.audit_log import create_audit_log
+from backend.app.schemas.audit_log import AuditAction
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -294,15 +297,18 @@ def quota_usage(
     ).scalar() or 0
 
     if policy:
-        limit_min = policy.weekday_limit_min if weekday < 5 else policy.weekend_limit_min
+        base_limit_min = policy.weekday_limit_min if weekday < 5 else policy.weekend_limit_min
     else:
-        limit_min = 0
+        base_limit_min = 0
+    bonus_today_min = get_effective_bonus_today_min(child, now.date())
+    limit_min = base_limit_min + bonus_today_min
     limit_sec = limit_min * 60
 
     return {
         "child_id": child_id,
         "policy_version": policy.version if policy else 0,
         "used_today_min": round(used_today_sec / 60, 2),
+        "bonus_today_min": bonus_today_min,
         "limit_min": limit_min,
         "remaining_min": round(max(limit_sec - used_today_sec, 0) / 60, 2),
         "exceeded": used_today_sec > limit_sec,
@@ -487,4 +493,44 @@ def run_data_retention(
     return {
         "deleted_events": deleted,
         "retention_days": retention_days,
+    }
+
+
+@router.delete(
+    "/children/{child_id}/data",
+    summary="Delete activity telemetry data for a specific child",
+    dependencies=[Depends(require_csrf)],
+)
+def delete_child_data(
+    request: Request,
+    child_id: str,
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Delete all activity Event rows for a specific child owned by the authenticated parent."""
+    _, parent = auth
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    result = db.execute(delete(Event).where(Event.child_id == child.id))
+    deleted_events = int(result.rowcount or 0)
+
+    create_audit_log(
+        db,
+        request,
+        parent.id,
+        action=AuditAction.DELETE_CHILD_DATA,
+        target_type="child",
+        target_id=child.id,
+        child_id=child.id,
+        old_value={"child_id": child.id, "events_before_delete": deleted_events},
+        new_value={"child_id": child.id, "deleted_events": deleted_events},
+    )
+    db.commit()
+
+    return {
+        "deleted_events": deleted_events,
+        "child_id": child.id,
     }

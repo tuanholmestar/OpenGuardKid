@@ -531,7 +531,7 @@ The canonical policy JSON contains exactly 12 fields: `child_id`, `name`, `versi
 }
 ```
 
-**Actions:** `register`, `child_created`, `child_deleted`, `device_created`, `device_deleted`, `device_paired`, `device_revoked`, `device_command`, `policy_created`, `policy_updated`, `policy_activated`, `pairing_generated`, `pairing_verified`
+**Actions:** `register`, `child_created`, `child_deleted`, `delete_child_data`, `device_created`, `device_deleted`, `device_paired`, `device_revoked`, `device_command`, `policy_created`, `policy_updated`, `policy_activated`, `pairing_generated`, `pairing_verified`
 
 **Security:** Sanitizes sensitive data (passwords, tokens), parent-only access, immutable (no DELETE/PATCH endpoints)
 
@@ -741,10 +741,44 @@ Events without an `Idempotency-Key` are not idempotency-protected (content-hash 
 | GET | `/reports/unlock-requests` | Cookie | Pending unlock / extra-time requests | ✅ |
 | GET | `/reports/audit-history` | Cookie | Audit history (alias to audit logs) | ✅ |
 | POST | `/reports/retention/run` | Cookie | Run data retention (delete old events) | ✅ |
+| DELETE | `/reports/children/{child_id}/data` | Cookie | Delete all activity telemetry events for a specific child | ✅ |
 
-All report endpoints take `child_id` query param (except `/reports/device-status`, `/reports/audit-history`, `/reports/retention/run`) and optional `start_date`/`end_date` (ISO 8601).
+All report endpoints take `child_id` query param (except `/reports/device-status`, `/reports/audit-history`, `/reports/retention/run`, and `/reports/children/{child_id}/data`) and optional `start_date`/`end_date` (ISO 8601).
 
 **Errors:** 401, 404 (child not found or access denied)
+
+#### GET `/reports/quota-usage`
+
+**Query Params:** `child_id`
+
+**Response 200:**
+```json
+{
+  "child_id": "string",
+  "policy_version": "number",
+  "used_today_min": "number",
+  "bonus_today_min": "number (integer daily bonus minutes granted today)",
+  "limit_min": "number (effective daily limit = active policy weekday/weekend limit + bonus_today_min)",
+  "remaining_min": "number",
+  "exceeded": "boolean"
+}
+```
+
+#### DELETE `/reports/children/{child_id}/data`
+
+**Requires:** Authenticated parent `ogk_session` cookie + `X-CSRF-Token` header (double-submit `ogk_csrf` + `ALLOWED_ORIGINS` check) + strict `parent_id` ownership check on `child_id`.
+
+**Response 200:**
+```json
+{
+  "deleted_events": "number",
+  "child_id": "string"
+}
+```
+
+**Behavior:** Deletes all `Event` rows belonging to `child_id`, records an immutable `AuditLog` entry (`action = "delete_child_data"`), and commits cleanly.
+
+**Errors:** 401 (unauthenticated), 403 (missing/invalid CSRF token or invalid Origin), 404 (child not found or owned by another parent)
 
 ---
 

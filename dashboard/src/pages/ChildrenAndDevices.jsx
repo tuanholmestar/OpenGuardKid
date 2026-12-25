@@ -72,15 +72,18 @@ export default function ChildrenAndDevices({
       let res;
       if (editingChild) {
         res = await apiClient.updateChild(editingChild.id, { name: childName, age: childAge });
+        if (res.state) onStateChange(res.state, editingChild.id);
         setBanner({ tone: 'success', text: `Đã cập nhật hồ sơ ${childName.trim()}.` });
       } else {
         res = await apiClient.createChild({ name: childName, age: childAge });
-        if (res.child) {
-          onSelectContext(res.child.id, null);
+        const newChildId = res.child?.id || null;
+        if (res.state) {
+          onStateChange(res.state, newChildId, null);
+        } else if (newChildId) {
+          onSelectContext(newChildId, null);
         }
         setBanner({ tone: 'success', text: `Đã thêm hồ sơ ${childName.trim()}.` });
       }
-      if (res.state) onStateChange(res.state);
       setChildModalOpen(false);
     } catch (err) {
       setChildModalError(err.message || 'Không thể lưu hồ sơ.');

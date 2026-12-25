@@ -73,6 +73,12 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
   const [deleting, setDeleting] = useState(false);
   const [deleteFeedback, setDeleteFeedback] = useState(null);
 
+  useEffect(() => {
+    setDeleteFeedback(null);
+    setActionError('');
+    setDeleteModalOpen(false);
+  }, [activeChild.id]);
+
   const loadEvents = useCallback(async () => {
     setEventsLoading(true);
     setEventsError('');
@@ -271,43 +277,55 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
               </div>
             </div>
 
-            <div className="h-60 sm:h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart
-                  data={report.dailyUsage}
-                  margin={{ top: 10, right: 8, left: -16, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="4 4" stroke="#F1F5F9" />
-                  <XAxis dataKey="day" tick={{ fontSize: 12, fontWeight: 700, fill: '#475569' }} />
-                  <YAxis tick={{ fontSize: 12, fontWeight: 700, fill: '#475569' }} unit="p" />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      borderRadius: '14px',
-                      border: '1px solid #FDE68A',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                    }}
-                  />
-                  <Bar
-                    dataKey="minutes"
-                    name="Đã dùng (phút)"
-                    fill="#0EA5E9"
-                    radius={[8, 8, 0, 0]}
-                    maxBarSize={38}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="limit"
-                    name="Hạn mức (phút)"
-                    stroke="#F59E0B"
-                    strokeWidth={2.5}
-                    strokeDasharray="5 4"
-                    dot={false}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
+            {!report.dailyUsage || report.dailyUsage.length === 0 ? (
+              <div className="h-44 sm:h-52 w-full rounded-2xl border-2 border-dashed border-amber-200 bg-amber-50/40 flex flex-col items-center justify-center text-center px-4 space-y-1.5">
+                <BarChart3 className="w-7 h-7 text-amber-400" />
+                <p className="text-xs sm:text-sm font-extrabold text-slate-700">
+                  Chưa có dữ liệu thời gian dùng máy trong 7 ngày qua.
+                </p>
+                <p className="text-xs font-semibold text-slate-500">
+                  Biểu đồ sẽ hiển thị khi máy tính của {activeChild.name} bắt đầu gửi nhật ký hoạt động.
+                </p>
+              </div>
+            ) : (
+              <div className="h-60 sm:h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart
+                    data={report.dailyUsage}
+                    margin={{ top: 10, right: 8, left: -16, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="4 4" stroke="#F1F5F9" />
+                    <XAxis dataKey="day" tick={{ fontSize: 12, fontWeight: 700, fill: '#475569' }} />
+                    <YAxis tick={{ fontSize: 12, fontWeight: 700, fill: '#475569' }} unit="p" />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#FFFFFF',
+                        borderRadius: '14px',
+                        border: '1px solid #FDE68A',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                      }}
+                    />
+                    <Bar
+                      dataKey="minutes"
+                      name="Đã dùng (phút)"
+                      fill="#0EA5E9"
+                      radius={[8, 8, 0, 0]}
+                      maxBarSize={38}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="limit"
+                      name="Hạn mức (phút)"
+                      stroke="#F59E0B"
+                      strokeWidth={2.5}
+                      strokeDasharray="5 4"
+                      dot={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </section>
 
           {/* Top Apps & Top Domains Side-by-Side */}
@@ -357,7 +375,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                           {dom.domain}
                         </code>
                         <span className="font-black text-slate-700 shrink-0 ml-2">
-                          {dom.minutes}p
+                          {dom.unit === 'queries' ? `${dom.minutes} lượt` : `${dom.minutes}p`}
                         </span>
                       </div>
                       <div className="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">

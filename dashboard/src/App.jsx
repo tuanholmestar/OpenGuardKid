@@ -30,18 +30,33 @@ export default function App() {
     childId: null,
   });
 
-  const applyDashboardState = (data) => {
+  const applyDashboardState = (
+    data,
+    preferredChildId = null,
+    preferredDeviceId = undefined,
+  ) => {
     setState(data);
     if (data?.children?.length > 0) {
       const firstChild = data.children[0];
+      const targetChildId = preferredChildId || activeChildId;
       const nextChild =
-        data.children.find((c) => c.id === activeChildId) || firstChild;
+        data.children.find((c) => c.id === targetChildId) || firstChild;
       setActiveChildId(nextChild.id);
-      setActiveDeviceId((prev) =>
-        nextChild.devices.some((d) => d.id === prev)
-          ? prev
-          : nextChild.devices[0]?.id || null,
-      );
+      if (preferredDeviceId !== undefined) {
+        setActiveDeviceId(
+          preferredDeviceId === null
+            ? null
+            : nextChild.devices.some((d) => d.id === preferredDeviceId)
+              ? preferredDeviceId
+              : nextChild.devices[0]?.id || null,
+        );
+      } else {
+        setActiveDeviceId((prev) =>
+          nextChild.devices.some((d) => d.id === prev)
+            ? prev
+            : nextChild.devices[0]?.id || null,
+        );
+      }
     } else {
       setActiveChildId(null);
       setActiveDeviceId(null);
@@ -112,11 +127,18 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await apiClient.logout();
-    setAuthSession(null);
-    setState(null);
-    setIsChildView(false);
-    setAuthView("landing");
+    try {
+      await apiClient.logout();
+    } catch {
+      // Ensure local session state is cleared even if backend logout request fails
+    } finally {
+      setAuthSession(null);
+      setState(null);
+      setActiveChildId(null);
+      setActiveDeviceId(null);
+      setIsChildView(false);
+      setAuthView("landing");
+    }
   };
 
   if (loading) {

@@ -1,5 +1,6 @@
 """Children API routes."""
 
+from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,15 +24,31 @@ router = APIRouter(prefix="/children", tags=["Children"])
 AuthTuple = tuple["AuthService", Parent]
 
 
+def get_effective_bonus_today_min(child: Child, today: date | None = None) -> int:
+    """Return today's effective bonus minutes for a child (resets to 0 on day rollover)."""
+    if today is None:
+        today = datetime.now(timezone.utc).date()
+    if child.bonus_date is not None and child.bonus_date != today:
+        return 0
+    return int(child.bonus_today_min or 0)
+
+
 def _child_to_response(child: Child) -> ChildResponse:
     """Convert Child model to ChildResponse schema."""
+    today = datetime.now(timezone.utc).date()
+    effective_bonus = get_effective_bonus_today_min(child, today)
+    effective_bonus_date = (
+        child.bonus_date.isoformat()
+        if (child.bonus_date is not None and child.bonus_date == today)
+        else None
+    )
     return ChildResponse(
         id=child.id,
         parent_id=child.parent_id,
         name=child.name,
         age=child.age,
-        bonus_today_min=child.bonus_today_min,
-        bonus_date=child.bonus_date.isoformat() if child.bonus_date else None,
+        bonus_today_min=effective_bonus,
+        bonus_date=effective_bonus_date,
         created_at=child.created_at.isoformat() if child.created_at else None,
         updated_at=child.updated_at.isoformat() if child.updated_at else None,
     )

@@ -39,6 +39,12 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
   }, [activeDevice]);
 
   useEffect(() => {
+    setCommandFeedback(null);
+    setQuickMessage('');
+    setShowLockBox(false);
+  }, [activeChild.id]);
+
+  useEffect(() => {
     if (!activeDevice?.id) return undefined;
     let cancelled = false;
     const pollStatus = async () => {
@@ -267,7 +273,7 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
             }
             className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-indigo-500 hover:bg-indigo-600 border-indigo-700 disabled:opacity-50 text-white text-sm"
           >
-            {commandLoading === 'pause_2h' ? (
+            {commandLoading === (deviceStatus?.pausedUntil ? 'unlock' : 'pause_2h') ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <PauseCircle className="w-4 h-4" />
