@@ -2,14 +2,12 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  Check,
   Eye,
   EyeOff,
   Loader2,
-  Shield,
-  ShieldCheck,
   UserPlus,
 } from 'lucide-react';
+import PlayfulMascot, { FloatingClouds } from '../components/PlayfulMascot';
 import { apiClient } from '../services/apiClient';
 
 export default function RegisterPage({ onGoLanding, onGoLogin, onRegisterSuccess }) {
@@ -23,24 +21,19 @@ export default function RegisterPage({ onGoLanding, onGoLogin, onRegisterSuccess
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const hasMinLength = password.length >= 10;
-  const hasLetter = /[a-zA-Z]/.test(password);
-  const hasDigitOrSpecial = /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password);
-  const passwordsMatch = password.length > 0 && password === confirmPassword;
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (!hasMinLength) {
-      setError('Theo yêu cầu bảo mật F5, mật khẩu phụ huynh phải có tối thiểu 10 ký tự.');
+    if (password.length < 10) {
+      setError('Mật khẩu cần có ít nhất 10 ký tự.');
       return;
     }
-    if (!passwordsMatch) {
-      setError('Mật khẩu xác nhận không khớp.');
+    if (password !== confirmPassword) {
+      setError('Mật khẩu nhập lại không khớp.');
       return;
     }
     if (!consentAccepted) {
-      setError('Vui lòng xác nhận đồng thuận phụ huynh (Nghị định 13/2023) và cam kết minh bạch NT1–NT6.');
+      setError('Vui lòng tích chọn xác nhận đồng thuận phụ huynh.');
       return;
     }
 
@@ -62,48 +55,31 @@ export default function RegisterPage({ onGoLanding, onGoLogin, onRegisterSuccess
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col justify-between py-6 px-4 sm:px-6">
-      {/* Top Bar */}
-      <div className="max-w-lg w-full mx-auto flex items-center justify-between">
+    <div className="min-h-screen bg-kid-sky relative text-[#1E293B] flex flex-col items-center justify-center p-4 sm:p-6 overflow-hidden">
+      <FloatingClouds />
+
+      <div className="relative z-10 max-w-md w-full space-y-4">
         <button
           type="button"
           onClick={onGoLanding}
-          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-600 hover:text-indigo-600 transition-colors"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-white/90 border border-amber-200 text-xs font-extrabold text-slate-700 hover:bg-white transition-colors"
         >
-          <ArrowLeft className="w-4 h-4" />
-          Quay lại Trang chủ
+          <ArrowLeft className="w-4 h-4 text-sky-600" />
+          <span>Trang chủ</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onGoLogin}
-          className="text-xs sm:text-sm font-semibold text-indigo-600 hover:underline"
-        >
-          Đã có tài khoản? Đăng nhập
-        </button>
-      </div>
-
-      {/* Main Card */}
-      <div className="max-w-lg w-full mx-auto my-6 bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-7 space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
-            <Shield className="w-5 h-5" />
+        <div className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-6 sm:p-7 space-y-5">
+          <div className="text-center space-y-2">
+            <div className="flex justify-center">
+              <PlayfulMascot mood="celebrate" size="md" />
+            </div>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900">Tạo tài khoản</h1>
           </div>
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-              Đăng ký tài khoản Phụ huynh
-            </h1>
-            <p className="text-xs text-slate-500">
-              Khởi tạo không gian gia đình (1 phụ huynh : n trẻ : m thiết bị)
-            </p>
-          </div>
-        </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div>
-              <label htmlFor="reg-fullname" className="block text-xs font-medium text-slate-700 mb-1">
-                Họ và tên phụ huynh
+              <label htmlFor="reg-fullname" className="block text-xs font-extrabold text-slate-700 mb-1">
+                Họ và tên Bố/Mẹ
               </label>
               <input
                 id="reg-fullname"
@@ -113,14 +89,14 @@ export default function RegisterPage({ onGoLanding, onGoLogin, onRegisterSuccess
                 maxLength={60}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="VD: Trần Minh Tâm"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                placeholder="Trần Minh Tâm"
+                className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/70 focus:bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
               />
             </div>
 
             <div>
-              <label htmlFor="reg-email" className="block text-xs font-medium text-slate-700 mb-1">
-                Email phụ huynh
+              <label htmlFor="reg-email" className="block text-xs font-extrabold text-slate-700 mb-1">
+                Email
               </label>
               <input
                 id="reg-email"
@@ -130,136 +106,100 @@ export default function RegisterPage({ onGoLanding, onGoLogin, onRegisterSuccess
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="phuhuynh@example.com"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/70 focus:bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
               />
             </div>
-          </div>
 
-          <div>
-            <label htmlFor="reg-password" className="block text-xs font-medium text-slate-700 mb-1">
-              Mật khẩu (tối thiểu 10 ký tự theo F5)
-            </label>
-            <div className="relative">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="reg-password" className="block text-xs font-extrabold text-slate-700 mb-1">
+                  Mật khẩu (từ 10 ký tự)
+                </label>
+                <div className="relative">
+                  <input
+                    id="reg-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={10}
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Ít nhất 10 ký tự"
+                    className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/70 focus:bg-white pl-4 pr-10 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="reg-confirm" className="block text-xs font-extrabold text-slate-700 mb-1">
+                  Nhập lại mật khẩu
+                </label>
+                <input
+                  id="reg-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={10}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Xác nhận mật khẩu"
+                  className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/70 focus:bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 rounded-2xl bg-emerald-50/60 border border-emerald-200 p-3 text-xs font-semibold text-slate-700 cursor-pointer">
               <input
-                id="reg-password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={10}
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Nhập ít nhất 10 ký tự..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white pl-3.5 pr-10 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                type="checkbox"
+                checked={consentAccepted}
+                onChange={(e) => setConsentAccepted(e.target.checked)}
+                className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-
-            {/* Password Strength Checklist */}
-            <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px]">
-              <span
-                className={`inline-flex items-center gap-1 ${
-                  hasMinLength ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                Tối thiểu 10 ký tự
+              <span>
+                Tôi là cha/mẹ hoặc người giám hộ hợp pháp và đồng ý đồng hành minh bạch cùng con.
               </span>
-              <span
-                className={`inline-flex items-center gap-1 ${
-                  hasLetter ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                Có chữ cái
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 ${
-                  hasDigitOrSpecial ? 'text-emerald-700 font-medium' : 'text-slate-400'
-                }`}
-              >
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                Có số / ký tự đặc biệt
-              </span>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="reg-confirm" className="block text-xs font-medium text-slate-700 mb-1">
-              Xác nhận mật khẩu
             </label>
-            <input
-              id="reg-confirm"
-              type={showPassword ? 'text' : 'password'}
-              required
-              minLength={10}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Nhập lại mật khẩu..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
 
-          {/* Consent & Anti-Stalkerware Commitment */}
-          <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={consentAccepted}
-              onChange={(e) => setConsentAccepted(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            <span className="leading-relaxed">
-              Tôi xác nhận là cha/mẹ hoặc người giám hộ hợp pháp theo{' '}
-              <strong className="text-slate-800">Nghị định 13/2023/NĐ-CP</strong>, đồng ý sử dụng
-              OpenGuardKid đúng mục đích đồng hành cùng trẻ (NT1–NT6) và không dùng để theo dõi người lớn.
-            </span>
-          </label>
+            {error && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-800 flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
 
-          {error && (
-            <div
-              role="alert"
-              className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 flex items-start gap-2"
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-sm"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              <span>{loading ? 'Đang tạo tài khoản...' : 'Tạo tài khoản'}</span>
+            </button>
+          </form>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
-          >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-            <span>{loading ? 'Đang tạo tài khoản...' : 'Tạo tài khoản Phụ huynh'}</span>
-          </button>
-        </form>
-
-        <div className="pt-3 border-t border-slate-100 text-center text-xs text-slate-500">
-          Đã có tài khoản?{' '}
-          <button
-            type="button"
-            onClick={onGoLogin}
-            className="font-semibold text-indigo-600 hover:underline"
-          >
-            Đăng nhập ngay
-          </button>
+          <p className="text-center text-xs font-semibold text-slate-600 pt-1">
+            Đã có tài khoản?{' '}
+            <button
+              type="button"
+              onClick={onGoLogin}
+              className="font-black text-sky-700 hover:underline"
+            >
+              Đăng nhập
+            </button>
+          </p>
         </div>
-      </div>
-
-      {/* Bottom Legal Note */}
-      <div className="max-w-lg w-full mx-auto text-center text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
-        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-        <span>Mật khẩu được băm bằng Argon2id/scrypt · Lưu trữ tối đa 90 ngày</span>
       </div>
     </div>
   );
 }
-

@@ -2,38 +2,42 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Clock,
-  Laptop,
+  Gift,
   Loader2,
   Lock,
-  MessageSquare,
+  MessageCircleHeart,
   PauseCircle,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Unlock,
-  Wifi,
-  WifiOff,
   X,
 } from 'lucide-react';
 import ActivePolicyBanner from '../components/ActivePolicyBanner';
+import { KidAvatar } from '../components/PlayfulMascot';
 import { apiClient } from '../services/apiClient';
+
+const QUICK_NOTES = [
+  'Đến giờ ăn cơm rồi con nhé!',
+  'Nghỉ mắt 15 phút uống nước nha!',
+  'Đến giờ đi ngủ rồi, chúc con ngủ ngon!',
+];
 
 export default function Overview({ activeChild, activeDevice, onOpenPairingModal, onStateChange }) {
   const [deviceStatus, setDeviceStatus] = useState(activeDevice);
   const [syncingStatus, setSyncingStatus] = useState(false);
 
+  const [showLockBox, setShowLockBox] = useState(false);
   const [quickMessage, setQuickMessage] = useState('');
   const [commandLoading, setCommandLoading] = useState(null);
   const [commandFeedback, setCommandFeedback] = useState(null);
 
-  const [replyMap, setReplyMap] = useState({});
   const [requestLoadingId, setRequestLoadingId] = useState(null);
 
   useEffect(() => {
     setDeviceStatus(activeDevice);
+    setShowLockBox(false);
   }, [activeDevice]);
 
-  // Tự động cập nhật trạng thái thiết bị mỗi 10 giây
   useEffect(() => {
     if (!activeDevice?.id) return undefined;
     let cancelled = false;
@@ -44,10 +48,9 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
           setDeviceStatus(latest);
         }
       } catch {
-        // Bỏ qua lỗi tạm thời khi polling nền
+        // ignore background poll errors
       }
     };
-
     const intervalId = setInterval(pollStatus, 10000);
     return () => {
       cancelled = true;
@@ -64,16 +67,14 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
     } catch (err) {
       setCommandFeedback({
         tone: 'rose',
-        title: 'Không làm mới được trạng thái thiết bị',
-        detail: err.message || 'Vui lòng thử lại sau ít giây.',
-        time: new Date().toLocaleTimeString('vi-VN'),
+        title: err.message || 'Không làm mới được trạng thái máy.',
       });
     } finally {
       setSyncingStatus(false);
     }
   };
 
-  const handleEmergencyCommand = async (command) => {
+  const handleEmergencyCommand = async (command, msg = '') => {
     if (!activeDevice?.id) return;
     setCommandLoading(command);
     setCommandFeedback(null);
@@ -82,30 +83,22 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
         activeChild.id,
         activeDevice.id,
         command,
-        quickMessage
+        msg
       );
       if (res.state) onStateChange(res.state);
-      const tone =
-        command === 'lock'
-          ? 'rose'
-          : command === 'pause_2h'
-            ? 'slate'
-            : 'emerald';
+      const tone = command === 'lock' ? 'rose' : command === 'pause_2h' ? 'amber' : 'emerald';
       setCommandFeedback({
         tone,
         title: res.feedbackTitle,
-        detail: res.feedbackDetail,
-        time: new Date().toLocaleTimeString('vi-VN'),
       });
       if (command === 'lock') {
         setQuickMessage('');
+        setShowLockBox(false);
       }
     } catch (err) {
       setCommandFeedback({
         tone: 'rose',
-        title: 'Không gửi được lệnh khẩn',
-        detail: err.message,
-        time: new Date().toLocaleTimeString('vi-VN'),
+        title: err.message || 'Không gửi được lệnh.',
       });
     } finally {
       setCommandLoading(null);
@@ -115,15 +108,12 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
   const handleRequestAction = async (reqId, action) => {
     setRequestLoadingId(reqId);
     try {
-      const reply = replyMap[reqId] || '';
-      const res = await apiClient.respondToRequest(activeChild.id, reqId, action, reply);
+      const res = await apiClient.respondToRequest(activeChild.id, reqId, action, '');
       if (res.state) onStateChange(res.state);
     } catch (err) {
       setCommandFeedback({
         tone: 'rose',
-        title: 'Lỗi xử lý yêu cầu từ trẻ',
-        detail: err.message,
-        time: new Date().toLocaleTimeString('vi-VN'),
+        title: err.message || 'Không xử lý được lời nhắn.',
       });
     } finally {
       setRequestLoadingId(null);
@@ -136,478 +126,335 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
       : 100;
   const pctClamped = Math.min(100, Math.max(0, pctRaw));
   const remainingMin = Math.max(0, activeChild.dailyLimitMin - activeChild.usedTodayMin);
-
-  const isMockMode = apiClient.isMockMode;
-  const activePolicyId = activeChild.policyMeta?.policyId || '';
-  const isPolicyActive =
-    typeof activeChild.policyMeta?.isActive === 'boolean'
-      ? activeChild.policyMeta.isActive
-      : activePolicyId !== 'Chưa kích hoạt';
-  const parsedMockVersion = (() => {
-    const m = String(activePolicyId).match(/-V(\d+)$/i);
-    return m ? Number(m[1]) : null;
-  })();
-  const activePolicyVersion = activeChild.policyMeta?.version ?? parsedMockVersion ?? null;
+  const pendingRequests = activeChild.requests.filter((r) => r.status === 'pending');
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-            Tổng quan &amp; Điều khiển khẩn
-          </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Theo dõi thời lượng thực tế và gửi lệnh khẩn cấp tới máy của {activeChild.name} trong vòng dưới 5 giây.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 self-start">
-          <span
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-sm ${
-              isMockMode
-                ? 'bg-amber-50 border-amber-200 text-amber-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                isMockMode ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'
-              }`}
-            />
-            {isMockMode ? 'Mock Mode (Giả lập)' : 'Live Server (Real API)'}
-          </span>
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 shadow-sm">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>WebSocket khẩn sẵn sàng · NT3 &amp; NT6 bật</span>
-          </div>
-        </div>
-      </div>
+    <div className="space-y-5">
+      {/* Compact 1-line Policy Status Bar */}
+      <ActivePolicyBanner activeChild={activeChild} activeDevice={deviceStatus} />
 
-      {/* Top Grid: Device Status + Today Screen Time */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Card 1: Device Status (Auto-refresh 10s) */}
-        {!deviceStatus ? (
-          <section className="bg-white border border-dashed border-slate-300 rounded-xl shadow-sm p-5 flex flex-col items-center justify-center text-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Laptop className="w-5 h-5" />
-            </div>
+      {/* Main Hero Card: Greeting + Big Friendly Time Counter + Progress + Quick Actions */}
+      <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-6 sm:p-7 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <KidAvatar name={activeChild.name} size="lg" />
             <div>
-              <h2 className="text-base font-bold text-slate-900">
-                Chưa có thiết bị nào được ghép nối
-              </h2>
-              <p className="text-xs text-slate-500 mt-1 max-w-xs">
-                Ghép máy tính Windows của {activeChild.name} bằng mã 8 ký tự để theo dõi trạng thái và gửi lệnh khẩn cấp.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenPairingModal?.(activeChild.id)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              Ghép thiết bị mới
-            </button>
-          </section>
-        ) : (
-        <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Trạng thái thiết bị
-                </span>
-                {deviceStatus.online ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    <Wifi className="w-3.5 h-3.5" />
-                    Online
+              <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+                Hôm nay của {activeChild.name}
+              </h1>
+              <div className="flex items-center gap-2 flex-wrap mt-1">
+                {deviceStatus ? (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold border ${
+                      deviceStatus.online
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        deviceStatus.online ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>
+                      {deviceStatus.name} · {deviceStatus.online ? 'Trực tuyến' : 'Ngoại tuyến'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleManualRefresh}
+                      disabled={syncingStatus}
+                      title="Làm mới trạng thái"
+                      className="ml-0.5 text-slate-400 hover:text-sky-700"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncingStatus ? 'animate-spin' : ''}`} />
+                    </button>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                    <WifiOff className="w-3.5 h-3.5" />
-                    Offline
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    Chưa ghép máy tính
                   </span>
                 )}
-              </div>
-              <h2 className="text-lg font-bold text-slate-900 mt-1.5 truncate">
-                {deviceStatus.name}
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Hồ sơ: <strong className="text-slate-700">{activeChild.name}</strong> · {deviceStatus.os}
-              </p>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {deviceStatus.isLocked ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                  <Lock className="w-3.5 h-3.5" />
-                  Đang khóa
-                </span>
-              ) : deviceStatus.pausedUntil ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                  <PauseCircle className="w-3.5 h-3.5" />
-                  Tạm nghỉ tới {deviceStatus.pausedUntil}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Đang bảo vệ
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={handleManualRefresh}
-                disabled={syncingStatus}
-                title="Làm mới trạng thái ngay"
-                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-indigo-600 hover:bg-slate-50"
-              >
-                <RefreshCw className={`w-4 h-4 ${syncingStatus ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 text-xs">
-            <div className="bg-slate-50 rounded-lg p-2.5">
-              <span className="block text-slate-500">Phiên bản Agent</span>
-              <span className="font-mono font-semibold text-slate-800 mt-0.5 block">
-                {deviceStatus.agentVersion}
-              </span>
-            </div>
-            <div className="bg-slate-50 rounded-lg p-2.5">
-              <span className="block text-slate-500">Đồng bộ lần cuối</span>
-              <span className="font-semibold text-slate-800 mt-0.5 block">
-                {deviceStatus.lastSync}
-              </span>
-            </div>
-            <div className="bg-slate-50 rounded-lg p-2.5 col-span-2 sm:col-span-1">
-              <span className="block text-slate-500">Chính sách &amp; Đồng hồ</span>
-              {!isPolicyActive ? (
-                <span className="font-semibold text-amber-700 mt-0.5 block">
-                  Chưa kích hoạt policy
-                </span>
-              ) : activePolicyVersion != null &&
-                deviceStatus.policyVersion !== activePolicyVersion ? (
-                <span className="font-semibold text-amber-700 mt-0.5 block">
-                  Máy v{deviceStatus.policyVersion} / Active v{activePolicyVersion}
-                </span>
-              ) : (
-                <span className="font-semibold text-emerald-700 mt-0.5 block">
-                  v{deviceStatus.policyVersion} · Đã khớp
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>Tự động cập nhật mỗi 10 giây (Heartbeat 60s)</span>
-            <span className="font-mono">{deviceStatus.ipAddress}</span>
-          </div>
-        </section>
-        )}
-
-        {/* Card 2: Today's Screen Time */}
-        <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Thời gian sử dụng hôm nay
-              </span>
-              <div className="flex items-baseline gap-2 mt-1.5 flex-wrap">
-                <span className="text-3xl font-bold tracking-tight text-slate-900">
-                  {activeChild.usedTodayMin}
-                </span>
-                <span className="text-sm font-medium text-slate-500">
-                  / {activeChild.dailyLimitMin} phút
-                </span>
-                {activeChild.bonusTodayMin > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    +{activeChild.bonusTodayMin}p thưởng
+                {deviceStatus?.isLocked && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-rose-100 text-rose-800">
+                    Đang khóa máy
+                  </span>
+                )}
+                {!deviceStatus?.isLocked && deviceStatus?.pausedUntil && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-100 text-indigo-800">
+                    Tạm nghỉ tới {deviceStatus.pausedUntil}
                   </span>
                 )}
               </div>
             </div>
+          </div>
 
-            <div className="text-right">
-              <span className="text-xs text-slate-500 block">Còn lại</span>
+          <div className="sm:text-right">
+            <div className="flex items-baseline sm:justify-end gap-1.5">
+              <span className="text-3xl sm:text-4xl font-black tracking-tight text-slate-900">
+                {activeChild.usedTodayMin}
+              </span>
+              <span className="text-base font-extrabold text-slate-400">
+                / {activeChild.dailyLimitMin} phút
+              </span>
+            </div>
+            <div className="flex items-center sm:justify-end gap-2 mt-0.5 text-xs font-extrabold">
               <span
-                className={`text-base font-bold ${
+                className={
                   remainingMin <= 10
                     ? 'text-rose-600'
                     : remainingMin <= 25
                       ? 'text-amber-600'
-                      : 'text-emerald-600'
-                }`}
+                      : 'text-emerald-700'
+                }
               >
-                {remainingMin} phút
+                Còn {remainingMin} phút
               </span>
+              {activeChild.bonusTodayMin > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                  +{activeChild.bonusTodayMin}p thưởng
+                </span>
+              )}
             </div>
           </div>
+        </div>
 
-          <div>
-            <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  pctClamped >= 90
-                    ? 'bg-rose-500'
-                    : pctClamped >= 75
-                      ? 'bg-amber-500'
-                      : 'bg-indigo-600'
-                }`}
-                style={{ width: `${pctClamped}%` }}
-              />
-            </div>
-            <div className="flex items-center justify-between text-xs text-slate-500 mt-1.5">
-              <span>Đã dùng {pctRaw}% hạn mức</span>
-              <span>Không đếm khi máy khóa / nghỉ &gt; 5p</span>
-            </div>
-          </div>
+        {/* Clean Progress Bar */}
+        <div className="w-full h-4 bg-amber-100/80 rounded-full overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all duration-500 ${
+              pctClamped >= 90
+                ? 'bg-gradient-to-r from-amber-400 to-rose-500'
+                : 'bg-gradient-to-r from-emerald-400 to-sky-500'
+            }`}
+            style={{ width: `${pctClamped}%` }}
+          />
+        </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 text-xs">
-            <div className="bg-emerald-50/70 border border-emerald-100 rounded-lg p-2">
-              <span className="block text-emerald-700">Học tập</span>
-              <span className="font-bold text-emerald-900 text-sm">
-                {activeChild.groupUsage.study}p
-              </span>
-            </div>
-            <div className="bg-amber-50/70 border border-amber-100 rounded-lg p-2">
-              <span className="block text-amber-700">Trò chơi</span>
-              <span className="font-bold text-amber-900 text-sm">
-                {activeChild.groupUsage.games}p
-              </span>
-            </div>
-            <div className="bg-sky-50/70 border border-sky-100 rounded-lg p-2">
-              <span className="block text-sky-700">Giải trí</span>
-              <span className="font-bold text-sky-900 text-sm">
-                {activeChild.groupUsage.entertainment}p
-              </span>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Active Policy Banner */}
-      <ActivePolicyBanner activeChild={activeChild} activeDevice={deviceStatus} />
-
-      {/* Emergency Commands Cluster */}
-      <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <ShieldAlert className="w-5 h-5 text-rose-600" />
-              Cụm lệnh điều khiển khẩn cấp (&lt; 5 giây)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Theo nguyên tắc NT6, khóa máy không bao giờ chặn cuộc gọi khẩn cấp của hệ điều hành hoặc cổng trường học.
-            </p>
-          </div>
-          {deviceStatus?.isLocked && (
+        {/* 1 Clean Row of 4 Simple Quick Action Buttons */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+          {deviceStatus?.isLocked ? (
             <button
               type="button"
               disabled={commandLoading !== null}
               onClick={() => handleEmergencyCommand('unlock')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-semibold self-start"
+              className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-50 text-white text-sm"
             >
-              <Unlock className="w-3.5 h-3.5" />
-              Mở khóa thiết bị ngay
+              {commandLoading === 'unlock' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Unlock className="w-4 h-4" />
+              )}
+              <span>Mở khóa</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!deviceStatus || commandLoading !== null}
+              onClick={() => setShowLockBox((prev) => !prev)}
+              className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-rose-500 hover:bg-rose-600 border-rose-700 disabled:opacity-50 text-white text-sm"
+            >
+              <Lock className="w-4 h-4" />
+              <span>Khóa máy</span>
             </button>
           )}
-        </div>
 
-        <div>
-          <label htmlFor="quick-lock-msg" className="block text-xs font-medium text-slate-700 mb-1.5">
-            Lời nhắn nhanh gửi xuống màn hình của con khi khóa máy (NT4)
-          </label>
-          <input
-            id="quick-lock-msg"
-            type="text"
-            maxLength={160}
-            disabled={!deviceStatus}
-            value={quickMessage}
-            onChange={(e) => setQuickMessage(e.target.value)}
-            placeholder={
-              deviceStatus
-                ? 'VD: Đến giờ ăn tối rồi, con lưu bài và nghỉ ngơi nhé!'
-                : 'Hãy ghép thiết bị trước khi gửi lệnh khẩn cấp...'
-            }
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 disabled:opacity-60 focus:bg-white px-3.5 py-2.5 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <button
             type="button"
             disabled={!deviceStatus || commandLoading !== null}
-            onClick={() => handleEmergencyCommand('lock')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            onClick={() =>
+              handleEmergencyCommand(deviceStatus?.pausedUntil ? 'unlock' : 'pause_2h')
+            }
+            className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-indigo-500 hover:bg-indigo-600 border-indigo-700 disabled:opacity-50 text-white text-sm"
           >
-            {commandLoading === 'lock' ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
+            {commandLoading === 'pause_2h' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <Lock className="w-5 h-5" />
+              <PauseCircle className="w-4 h-4" />
             )}
-            <span>Khóa máy ngay</span>
+            <span>{deviceStatus?.pausedUntil ? 'Tiếp tục' : 'Tạm nghỉ 2h'}</span>
           </button>
 
           <button
             type="button"
             disabled={!deviceStatus || commandLoading !== null}
             onClick={() => handleEmergencyCommand('bonus_15m')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-50 text-white text-sm"
           >
             {commandLoading === 'bonus_15m' ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <Plus className="w-5 h-5" />
+              <Gift className="w-4 h-4" />
             )}
-            <span>+15 phút thưởng</span>
+            <span>+15 phút</span>
           </button>
 
           <button
             type="button"
-            disabled={!deviceStatus || commandLoading !== null}
-            onClick={() => handleEmergencyCommand('pause_2h')}
-            className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors"
+            onClick={() => onOpenPairingModal?.(activeChild.id)}
+            className="btn-toy flex items-center justify-center gap-2 py-3 px-4 bg-amber-300 hover:bg-amber-400 border-amber-500 text-slate-950 text-sm"
           >
-            {commandLoading === 'pause_2h' ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <PauseCircle className="w-5 h-5" />
-            )}
-            <span>Tạm nghỉ 2 giờ</span>
+            <Plus className="w-4 h-4" />
+            <span>Ghép thiết bị</span>
           </button>
         </div>
+
+        {/* Optional Lock Message Inline Row (shown ONLY when clicking Khóa máy) */}
+        {showLockBox && deviceStatus && !deviceStatus.isLocked && (
+          <div className="rounded-2xl bg-rose-50/70 border border-rose-200 p-3.5 space-y-2.5 animate-pop-in">
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_NOTES.map((note) => (
+                <button
+                  key={note}
+                  type="button"
+                  onClick={() => setQuickMessage(note)}
+                  className="px-2.5 py-1 rounded-full bg-white hover:bg-rose-100 border border-rose-200 text-xs font-bold text-slate-700 transition-colors"
+                >
+                  {note}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                maxLength={160}
+                value={quickMessage}
+                onChange={(e) => setQuickMessage(e.target.value)}
+                placeholder="Lời nhắn cho con (không bắt buộc)..."
+                className="flex-1 rounded-2xl border-2 border-rose-200 bg-white px-3.5 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-rose-400"
+              />
+              <div className="flex gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={commandLoading === 'lock'}
+                  onClick={() => handleEmergencyCommand('lock', quickMessage)}
+                  className="btn-toy flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-rose-500 hover:bg-rose-600 border-rose-700 text-white text-xs sm:text-sm"
+                >
+                  {commandLoading === 'lock' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Lock className="w-4 h-4" />
+                  )}
+                  <span>Xác nhận khóa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLockBox(false)}
+                  className="px-3 py-2 rounded-2xl bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Hủy
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {commandFeedback && (
           <div
             role="status"
-            className={`rounded-xl border p-3.5 text-sm ${
+            className={`rounded-2xl border px-4 py-2.5 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 ${
               commandFeedback.tone === 'rose'
-                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                : commandFeedback.tone === 'slate'
-                  ? 'bg-slate-100 border-slate-300 text-slate-800'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : commandFeedback.tone === 'amber'
+                  ? 'bg-amber-50 border-amber-200 text-amber-950'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-950'
             }`}
           >
-            <p className="font-semibold">{commandFeedback.title}</p>
-            <p className="text-xs mt-0.5 opacity-90">{commandFeedback.detail}</p>
-            <p className="text-[11px] mt-1 opacity-75">
-              Thực thi lúc {commandFeedback.time} · Đã ghi Nhật ký kiểm toán (NT5)
-            </p>
+            <span>{commandFeedback.title}</span>
+            <button
+              type="button"
+              onClick={() => setCommandFeedback(null)}
+              className="opacity-60 hover:opacity-100"
+              aria-label="Đóng"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
       </section>
 
-      {/* Child Requests Inbox (NT3) */}
-      <section className="bg-white border border-slate-200 rounded-xl shadow-sm p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <MessageSquare className="w-5 h-5 text-indigo-600" />
-              Hộp thư Yêu cầu từ trẻ (Nguyên tắc NT3)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Trẻ có quyền xin thêm giờ hoặc báo trang học tập bị chặn nhầm. Mọi yêu cầu đều được phản hồi minh bạch.
-            </p>
-          </div>
-          <span className="text-xs font-medium text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg self-start">
-            {activeChild.requests.length} yêu cầu
-          </span>
+      {/* Clean Speech-Bubble Child Requests Card */}
+      <section className="bg-white border-2 border-sky-200/80 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+            <MessageCircleHeart className="w-5 h-5 text-sky-600" />
+            <span>Lời nhắn của {activeChild.name}</span>
+          </h2>
+          {pendingRequests.length > 0 && (
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-950 text-xs font-black">
+              {pendingRequests.length} chờ duyệt
+            </span>
+          )}
         </div>
 
         {activeChild.requests.length === 0 ? (
-          <div className="text-center py-8 text-sm text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
-            Hiện chưa có yêu cầu nào từ {activeChild.name}.
-          </div>
+          <p className="text-xs sm:text-sm font-semibold text-slate-500 py-2">
+            Chưa có lời nhắn nào từ {activeChild.name} hôm nay.
+          </p>
         ) : (
           <div className="space-y-3">
-            {activeChild.requests.map((req) => {
+            {activeChild.requests.slice(0, 5).map((req) => {
               const isLoading = requestLoadingId === req.id;
               return (
                 <div
                   key={req.id}
-                  className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-3"
+                  className="rounded-2xl bg-[#FFFDF7] border border-amber-200/90 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {req.type === 'extra_time' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          <Clock className="w-3.5 h-3.5" />
-                          Xin thêm giờ ({req.requestedValue})
+                  <div className="flex items-start gap-3 min-w-0">
+                    <KidAvatar name={activeChild.name} size="sm" className="mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-sky-100 text-sky-900">
+                          <Clock className="w-3 h-3" />
+                          <span>
+                            {req.type === 'extra_time'
+                              ? `Xin ${req.requestedValue}`
+                              : `Xin mở ${req.requestedValue}`}
+                          </span>
                         </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                          Báo chặn nhầm ({req.requestedValue})
+                        <span className="text-[11px] font-semibold text-slate-400">
+                          {req.createdAt}
                         </span>
-                      )}
-                      <span className="text-xs text-slate-400">{req.createdAt}</span>
+                      </div>
+                      <p className="text-sm font-bold text-slate-800">“{req.reason}”</p>
                     </div>
-
-                    {req.status === 'pending' && (
-                      <span className="inline-flex self-start px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
-                        Chờ phụ huynh duyệt
-                      </span>
-                    )}
-                    {req.status === 'approved' && (
-                      <span className="inline-flex self-start px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-                        Đã đồng ý
-                      </span>
-                    )}
-                    {req.status === 'rejected' && (
-                      <span className="inline-flex self-start px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800">
-                        Đã từ chối
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="bg-slate-50 rounded-lg p-3 border border-slate-100">
-                    <p className="text-xs font-medium text-slate-500">
-                      Lời nhắn của {activeChild.name}:
-                    </p>
-                    <p className="text-sm text-slate-800 mt-1">“{req.reason}”</p>
                   </div>
 
                   {req.status === 'pending' ? (
-                    <div className="space-y-2.5">
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={replyMap[req.id] || ''}
-                        onChange={(e) =>
-                          setReplyMap((prev) => ({ ...prev, [req.id]: e.target.value }))
-                        }
-                        placeholder="Nhập lời nhắn phản hồi gửi lại cho con (không bắt buộc)..."
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => handleRequestAction(req.id, 'approve')}
-                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium transition-colors"
-                        >
-                          {isLoading ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Check className="w-4 h-4" />
-                          )}
-                          Đồng ý
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => handleRequestAction(req.id, 'reject')}
-                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-60 text-xs sm:text-sm font-medium transition-colors"
-                        >
-                          <X className="w-4 h-4" />
-                          Từ chối
-                        </button>
-                      </div>
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => handleRequestAction(req.id, 'approve')}
+                        className="btn-toy inline-flex items-center gap-1 px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-60 text-white text-xs"
+                      >
+                        {isLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        <span>Đồng ý</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => handleRequestAction(req.id, 'reject')}
+                        className="btn-toy inline-flex items-center gap-1 px-3.5 py-2 bg-white hover:bg-rose-50 border-rose-200 text-rose-700 disabled:opacity-60 text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Từ chối</span>
+                      </button>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50/80 rounded-lg px-3 py-2">
-                      <span>
-                        Phản hồi phụ huynh: <strong className="text-slate-800">{req.parentReply}</strong>
-                      </span>
-                      <span className="text-slate-400">{req.resolvedAt}</span>
-                    </div>
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-black shrink-0 self-start sm:self-center ${
+                        req.status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {req.status === 'approved' ? 'Đã đồng ý' : 'Đã từ chối'}
+                    </span>
                   )}
                 </div>
               );
@@ -618,4 +465,3 @@ export default function Overview({ activeChild, activeDevice, onOpenPairingModal
     </div>
   );
 }
-
