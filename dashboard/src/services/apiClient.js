@@ -1,6 +1,6 @@
 import { buildDefaultMatrix, INITIAL_MOCK_STATE } from '../mocks/mockData.js';
 
-const USE_MOCK = (import.meta.env?.VITE_USE_MOCK ?? 'true') === 'true';
+const USE_MOCK = (import.meta.env?.VITE_USE_MOCK ?? 'false') === 'true';
 
 // Test-only seam: lets real-mode (USE_MOCK=false) branches run against a stubbed
 // network in tests. Defaults to null (use USE_MOCK); production behavior unchanged.

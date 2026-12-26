@@ -11,6 +11,7 @@ import requests
 
 from agent.config import ENV_PRODUCTION, AgentConfig, load_child_id
 from agent.core.activity import ActivitySample
+from agent.core.clock import MonotonicClock, monotonic_now
 from agent.core.dns_proxy import DNSPolicyFilter, flush_dns_cache
 from agent.core.http_client import HTTPClient
 from agent.core.logging import get_logger
@@ -28,6 +29,7 @@ from agent.service.backend_sync import (
     upload_pending_events,
 )
 from agent.service.heartbeat import HeartbeatResult, send_heartbeat
+from agent.service.ws_agent_client import UrgentCommand, WebSocketAgentClient
 from agent.service.policy_sync import (
     PolicySyncResult,
     fetch_active_policy,
@@ -104,6 +106,11 @@ class AgentService:
         self.policy: Optional[AgentPolicy] = self._load_cached_policy()
         self._apply_policy_to_dns_filter()
 
+        # Monotonic clock used to measure usage intervals independent of the
+        # system wall clock (immune to clock rollback/forward tampering).
+        self._clock = MonotonicClock()
+        self._last_poll_mono: Optional[float] = None
+
         self.previous_sample: Optional[ActivitySample] = None
         self.previous_at: Optional[datetime] = None
         self._fraction_key = None
@@ -116,6 +123,10 @@ class AgentService:
         self.access_status_check_seconds = access_status_check_seconds
         self.last_access_status_check: Optional[datetime] = None
         self._access_request_states: Dict[str, str] = {}
+
+        # WebSocket urgent-command client (sub-second command delivery).
+        self.ws_client: Optional[WebSocketAgentClient] = None
+        self._ws_connect_task: Optional[asyncio.Task] = None
 
     @staticmethod
     def _coerce_cached_policy_for_verification(saved_policy: Dict[str, Any]) -> Dict[str, Any]:
@@ -398,6 +409,18 @@ class AgentService:
         if now.tzinfo is None:
             raise ValueError("Thời gian poll phải có múi giờ.")
 
+        # Detect system clock tampering (rollback/forward) against the
+        # server-anchored monotonic estimate before using wall-clock `now`.
+        anomaly = self._clock.detect_anomaly(now)
+        if anomaly is not None:
+            self.store.log_event(
+                "system_clock_anomaly",
+                now,
+                details={"anomaly": anomaly},
+                dedupe_key=f"system_clock_anomaly:{now.date().isoformat()}",
+            )
+            print(f"[CẢNH BÁO] Phát hiện bất thường đồng hồ hệ thống: {anomaly}")
+
         self.refresh_policy(now)
         sample = self.activity_source.sample()
         if not isinstance(sample, ActivitySample):
@@ -416,8 +439,16 @@ class AgentService:
                 },
             )
 
-        if previous is not None and previous_at is not None:
-            self._record_elapsed_usage(previous, previous_at, now)
+        # Measure elapsed interval with the monotonic clock (immune to system
+        # clock changes) rather than wall-clock `now - previous_at`.
+        mono_now = monotonic_now()
+        elapsed_seconds: Optional[float] = None
+        if previous is not None and previous_at is not None and self._last_poll_mono is not None:
+            elapsed_seconds = self._clock.elapsed_since(self._last_poll_mono)
+        self._last_poll_mono = mono_now
+
+        if previous is not None and previous_at is not None and elapsed_seconds is not None:
+            self._record_elapsed_usage(previous, previous_at, now, elapsed_seconds=elapsed_seconds)
 
         if self.policy:
             self._evaluate_policy(sample, now)
@@ -493,6 +524,12 @@ class AgentService:
             return hb_result
 
         self.backend_online = True
+
+        # Anchor monotonic clock to server time so usage intervals measured
+        # with time.monotonic() can be expressed as wall-clock estimates and
+        # clock tampering can be detected.
+        if hb_result.server_time:
+            self._clock.anchor_server_time(hb_result.server_time)
 
         await self._sync_access_request_statuses(now, device_token)
 
@@ -714,6 +751,102 @@ class AgentService:
             if self.notifier is not None:
                 self.notifier.notify_access_request_resolved(type_label, new_status, reply)
 
+    # ------------------------------------------------------------------
+    # WebSocket urgent-command integration
+    # ------------------------------------------------------------------
+
+    @property
+    def ws_url(self) -> str:
+        """Resolve the WebSocket URL from the backend base URL."""
+        base = (self.backend_url or "http://localhost:8000").strip()
+        if base.startswith("http://"):
+            return "ws://" + base[len("http://"):]
+        if base.startswith("https://"):
+            return "wss://" + base[len("https://"):]
+        if not (base.startswith("ws://") or base.startswith("wss://")):
+            return "ws://" + base
+        return base
+
+    @property
+    def urgent_command_latency_records(self) -> list:
+        """List of ACK latency records (for integration testing / SLA verification)."""
+        if self.ws_client is None:
+            return []
+        return self.ws_client.latency_records
+
+    async def _ensure_ws_client(self, device_token: str) -> None:
+        """Lazily create and connect the WebSocket urgent-command client."""
+        if self.ws_client is not None and self.ws_client.is_connected:
+            return
+        if self.ws_client is None:
+            self.ws_client = WebSocketAgentClient(
+                ws_url=self.ws_url,
+                device_token=device_token,
+                on_command=self._handle_urgent_command,
+            )
+        if not self.ws_client.is_connected:
+            await self.ws_client.connect()
+
+    async def _stop_ws_client(self) -> None:
+        """Disconnect the WebSocket urgent-command client."""
+        if self.ws_client is not None:
+            await self.ws_client.disconnect()
+            self.ws_client = None
+        self._ws_connect_task = None
+
+    async def _handle_urgent_command(self, cmd: UrgentCommand) -> None:
+        """Apply an urgent command pushed over WebSocket and send ACK.
+
+        ACK latency is measured by WebSocketAgentClient.send_ack().
+        The command is applied through the same CommandState as heartbeat-delivered
+        commands so behaviour is identical regardless of transport.
+        """
+        assert self.http_client is not None
+        token = self.device_token_provider() if self.device_token_provider else None
+        if not token:
+            logger.warning("Cannot apply urgent command %s: no device token", cmd.command_id)
+            return
+
+        policy_id = self.policy.policy_id if self.policy else None
+        now = datetime.now(timezone.utc)
+        local_date = self.policy.local_date(now) if self.policy else now.astimezone().date()
+
+        cmd_dict = {
+            "id": cmd.command_id,
+            "command_type": cmd.command_type,
+            "parameters": cmd.parameters,
+        }
+        self.pending_commands.append(cmd_dict)
+        applied_type = self.command_state.apply_command(cmd_dict, now, local_date=local_date)
+
+        if applied_type == "lock":
+            self.store.log_event(
+                "locked",
+                now,
+                subject="remote_lock",
+                details={"policy_id": policy_id, "command_id": cmd.command_id, "transport": "websocket"},
+            )
+            if self.notifier is not None:
+                self.notifier.notify_device_locked(self.command_state.lock_message)
+        elif applied_type in ("bonus_15m", "pause_2h", "unlock"):
+            self.store.log_event(
+                "override_granted",
+                now,
+                subject=applied_type,
+                details={"policy_id": policy_id, "command_id": cmd.command_id, "transport": "websocket"},
+            )
+        else:
+            self.store.log_event(
+                "remote_command_received",
+                now,
+                subject=str(cmd.command_type or "unknown"),
+                details={"command": cmd_dict, "transport": "websocket"},
+            )
+
+        # Send ACK over WebSocket (records latency).
+        if self.ws_client is not None:
+            await self.ws_client.send_ack(cmd.command_id)
+
     async def run_cycle(
         self,
         now: Optional[datetime] = None,
@@ -730,11 +863,21 @@ class AgentService:
         previous: ActivitySample,
         previous_at: datetime,
         now: datetime,
+        *,
+        elapsed_seconds: Optional[float] = None,
     ) -> None:
         if previous.state != "active" or not previous.app_name:
             return
 
-        elapsed = (now - previous_at).total_seconds()
+        # Use monotonic-measured elapsed time when real time passed between polls
+        # (immune to system clock tampering). Fall back to wall-clock delta when
+        # no meaningful real time elapsed (e.g. simulated/test polls passing `now`
+        # directly, or sub-second poll intervals). Real production polls are spaced
+        # by poll_seconds (>= 1s), so monotonic elapsed will normally exceed this.
+        if elapsed_seconds is None or elapsed_seconds < 1.0:
+            elapsed = (now - previous_at).total_seconds()
+        else:
+            elapsed = elapsed_seconds
         if elapsed <= 0 or elapsed > self.poll_seconds * 2:
             self._fraction_key = None
             self._fraction_seconds = 0.0

@@ -19,6 +19,7 @@ from backend.app.schemas.devices import (
     DeviceUpdateRequest,
 )
 from backend.app.api.auth import get_current_parent, require_csrf
+from backend.app.api.ws_agent import push_urgent_command
 from backend.app.services.ownership import (
     get_device_for_parent,
     get_devices_for_parent,
@@ -264,7 +265,7 @@ def delete_device(
     summary="Send emergency command to device",
     dependencies=[Depends(require_csrf)],
 )
-def send_device_command(
+async def send_device_command(
     request: Request,
     device_id: str,
     data: DeviceCommandRequest,
@@ -386,6 +387,24 @@ def send_device_command(
     db.add(command)
     db.commit()
     db.refresh(device)
+
+    # Push urgent command to Agent over WebSocket if connected (sub-second delivery).
+    # If the Agent is offline it will pick up the command on the next heartbeat poll.
+    try:
+        await push_urgent_command(
+            device.id,
+            {
+                "type": "urgent_command",
+                "command_id": command.id,
+                "command_type": command.command_type,
+                "parameters": command.parameters_json,
+                "issued_at": command.created_at.isoformat() if command.created_at else None,
+                "expires_at": command.expires_at.isoformat() if command.expires_at else None,
+            },
+        )
+    except Exception:
+        # WebSocket push is best-effort; heartbeat poll remains the fallback.
+        pass
 
     # Return response with dashboard state placeholder
     return DeviceCommandResponse(

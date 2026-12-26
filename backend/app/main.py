@@ -16,6 +16,7 @@ from backend.app.api.events import router as events_router
 from backend.app.api.commands import router as commands_router
 from backend.app.api.reports import router as reports_router
 from backend.app.api.access_requests import router as access_requests_router
+from backend.app.api.ws_agent import router as ws_agent_router
 from backend.app.core.config import ALLOWED_ORIGINS
 
 app = FastAPI(title="OpenGuard Kids Backend")
@@ -43,3 +44,4 @@ app.include_router(events_router)
 app.include_router(commands_router)
 app.include_router(reports_router)
 app.include_router(access_requests_router)
+app.include_router(ws_agent_router)
