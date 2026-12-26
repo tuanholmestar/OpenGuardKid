@@ -403,7 +403,11 @@ class AgentTrayApp:
     def start(self) -> bool:
         """Start the Windows System Tray icon in a background daemon thread."""
         if not HAS_PYSTRAY:
-            logger.info("pystray/Pillow not installed; Tray UI running in headless notification mode")
+            logger.warning(
+                "pystray/Pillow not installed; the Agent cannot display the mandatory tray icon"
+            )
+            if self.on_quit:
+                self.on_quit()
             return False
 
         snapshot = self.status_provider()
@@ -416,8 +420,6 @@ class AgentTrayApp:
             pystray.MenuItem("Xin thêm 15 phút", self._handle_extra_time),
             pystray.MenuItem("Báo chặn nhầm", self._handle_false_positive),
             pystray.MenuItem("Ứng dụng này ghi nhận gì?", self._show_privacy_dialog),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Ẩn biểu tượng khay", self._handle_quit),
         )
         self._icon = pystray.Icon(
             "OpenGuardKidsAgent",
@@ -427,6 +429,10 @@ class AgentTrayApp:
         )
         self._thread = threading.Thread(target=self._icon.run, daemon=True)
         self._thread.start()
+        self.dispatcher.notify(
+            "OpenGuard Kids — Agent đã khởi động",
+            "Ứng dụng hỗ trợ đang chạy. Con có thể xem thời gian và yêu cầu thay đổi từ Bố/Mẹ.",
+        )
         logger.info("System Tray UI started")
         return True
 

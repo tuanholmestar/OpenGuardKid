@@ -25,6 +25,7 @@ class HeartbeatRequest(BaseModel):
     agent_version: Optional[str] = Field(default=None, max_length=40)
     os_version: Optional[str] = Field(default=None, max_length=80)
     ip_address: Optional[str] = Field(default=None, max_length=45)
+    data_wipe_completed_at: Optional[datetime] = None
 
 
 class HeartbeatResponse(BaseModel):
@@ -43,4 +44,5 @@ class HeartbeatResponse(BaseModel):
     
     # Server timestamp
     server_time: str
+    pending_data_wipe_at: Optional[str] = None
 

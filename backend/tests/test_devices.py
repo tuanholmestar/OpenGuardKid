@@ -322,6 +322,36 @@ class TestDevicesUpdate:
 class TestDevicesDelete:
     """Test DELETE /devices/{device_id} endpoint."""
 
+    def test_legal_uninstall_requires_password_and_records_audit(self, client, db_session):
+        headers, child_id = _create_test_setup(client, db_session, "legal-uninstall@example.com")
+        device = Device(
+            id="legal-uninstall-device",
+            child_id=child_id,
+            name="Legal Uninstall",
+            device_token_hash="legal-hash",
+            is_active=True,
+        )
+        db_session.add(device)
+        db_session.commit()
+
+        bad = client.post(
+            f"/devices/{device.id}/legal-uninstall",
+            json={"password": "WrongPassword123"},
+            headers=headers,
+        )
+        assert bad.status_code == 403
+        db_session.refresh(device)
+        assert device.is_active is True
+
+        good = client.post(
+            f"/devices/{device.id}/legal-uninstall",
+            json={"password": "TestPass123"},
+            headers=headers,
+        )
+        assert good.status_code == 200
+        db_session.refresh(device)
+        assert device.is_active is False
+
     def test_delete_device_success(self, client, db_session):
         """Parent can delete their own device."""
         headers, child_id = _create_test_setup(client, db_session, "deletedev@example.com")

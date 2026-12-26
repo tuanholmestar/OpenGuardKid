@@ -27,7 +27,7 @@ class Parent(Base):
     __table_args__ = (
         UniqueConstraint("email", name="uq_parents_email"),
         CheckConstraint("failed_login_attempts >= 0", name="ck_parents_failed_attempts_nonneg"),
-        CheckConstraint("role IN ('parent')", name="ck_parents_role_valid"),
+        CheckConstraint("role IN ('parent', 'child-view', 'admin')", name="ck_parents_role_valid"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -35,6 +35,7 @@ class Parent(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="parent")
+    child_view_child_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     consent_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     totp_secret_encrypted: Mapped[str | None] = mapped_column(String(255), nullable=True)

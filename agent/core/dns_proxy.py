@@ -111,6 +111,19 @@ SAFESEARCH_A_RECORDS: Dict[str, str] = {
     "m.youtube.com": "216.239.38.120",
 }
 
+# Common DNS-over-HTTPS endpoints. Blocking these prevents browsers using
+# the default proxy while leaving ordinary education/emergency domains intact.
+DOH_ENDPOINT_DOMAINS: Tuple[str, ...] = (
+    "cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "dns.google",
+    "dns.google.com",
+    "dns.quad9.net",
+    "doh.opendns.com",
+    "dns.adguard-dns.com",
+    "family.adguard-dns.com",
+)
+
 
 def sanitize_domain(raw: str) -> str:
     """Normalize input to bare lowercase domain (NT2: no URL paths, schemes, or query strings)."""
@@ -311,6 +324,11 @@ class DNSPolicyFilter:
             if domain_matches(domain, nt6_domain):
                 return DNSDecision(action="allow", domain=domain, reason="nt6_allowlist")
 
+        # Browser DNS-over-HTTPS endpoints must not bypass the local DNS policy.
+        for doh_domain in DOH_ENDPOINT_DOMAINS:
+            if domain_matches(domain, doh_domain):
+                return DNSDecision(action="block", domain=domain, reason="doh_endpoint")
+
         # 2. Parent explicit allowlist
         for allowed in self.allowed_domains:
             if domain_matches(domain, allowed):
@@ -332,13 +350,15 @@ class DNSPolicyFilter:
                     )
 
         # 5. SafeSearch enforcement
-        if self.safe_search_enabled and domain in SAFESEARCH_A_RECORDS:
-            return DNSDecision(
-                action="safesearch",
-                domain=domain,
-                reason="safe_search",
-                redirect_ip=SAFESEARCH_A_RECORDS[domain],
-            )
+        if self.safe_search_enabled:
+            for safe_domain, redirect_ip in SAFESEARCH_A_RECORDS.items():
+                if domain_matches(domain, safe_domain):
+                    return DNSDecision(
+                        action="safesearch",
+                        domain=domain,
+                        reason="safe_search",
+                        redirect_ip=redirect_ip,
+                    )
 
         return DNSDecision(action="allow", domain=domain, reason="allowed")
 

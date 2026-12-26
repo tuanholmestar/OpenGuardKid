@@ -611,6 +611,7 @@ class TestCSRFAndOriginEnforcement:
         ("POST", "/auth/login"),
         ("POST", "/auth/register"),
         ("POST", "/pairing/verify"),
+        ("POST", "/pairing/refresh"),
         ("POST", "/heartbeat"),
         ("POST", "/events"),
         ("POST", "/events/batch"),

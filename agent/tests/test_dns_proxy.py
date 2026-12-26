@@ -71,6 +71,21 @@ def test_category_blocking_and_subdomain_matching():
     assert dec_ok.action == "allow"
 
 
+def test_safesearch_matches_subdomains_and_doh_endpoints_are_blocked():
+    dns_filter = DNSPolicyFilter(
+        blocked_categories=[],
+        safe_search_enabled=True,
+    )
+
+    google_subdomain = dns_filter.evaluate("search.google.com")
+    assert google_subdomain.action == "safesearch"
+    assert google_subdomain.redirect_ip == "216.239.38.120"
+
+    doh = dns_filter.evaluate("chrome.cloudflare-dns.com")
+    assert doh.action == "block"
+    assert doh.reason == "doh_endpoint"
+
+
 @pytest.mark.asyncio
 async def test_local_dns_proxy_udp_block_safesearch_and_forward():
     events = []

@@ -228,6 +228,17 @@ class EventStoreTests(unittest.TestCase):
         self.assertEqual(pruned, 1)
         self.assertEqual(len(self.store.pending_events()), 1)
 
+    def test_clear_all_events_removes_event_cache_without_resetting_quota(self):
+        now = datetime(2026, 12, 7, 10, tzinfo=timezone.utc)
+        self.store.log_event("device_state", now, subject="active")
+        self.store.record_usage(now.date(), "browser.exe", 45, now)
+
+        deleted = self.store.clear_all_events()
+
+        self.assertGreaterEqual(deleted, 1)
+        self.assertEqual(self.store.pending_events(), [])
+        self.assertEqual(self.store.daily_usage_seconds(now.date()), 45)
+
     def test_deduplicates_an_event_key(self):
         now = datetime(2026, 12, 7, 10, tzinfo=timezone.utc)
 

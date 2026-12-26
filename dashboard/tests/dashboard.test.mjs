@@ -7,8 +7,44 @@ import {
   buildReportCsv,
   DEMO_CREDENTIALS,
   formatCsvCell,
+  filterAuditLogsForChild,
+  normalizeAuditLog,
   sanitizeCsvCell,
 } from '../src/services/apiClient.js';
+
+test('Child View receives only audit records for the active child', () => {
+  const logs = [
+    normalizeAuditLog({
+      id: 1,
+      actor: 'Phụ huynh',
+      action: 'update_policy',
+      target_type: 'child',
+      target_id: 'child-a',
+      child_id: 'child-a',
+      old_value: 'v1',
+      new_value: 'v2',
+      ip_address: '127.0.0.1',
+      created_at: '2026-12-26T12:00:00Z',
+    }),
+    normalizeAuditLog({
+      id: 2,
+      actor: 'Phụ huynh',
+      action: 'update_policy',
+      target_type: 'child',
+      target_id: 'child-b',
+      child_id: 'child-b',
+      old_value: 'v1',
+      new_value: 'v2',
+      ip_address: '127.0.0.1',
+      created_at: '2026-12-26T12:01:00Z',
+    }),
+  ];
+
+  assert.deepEqual(
+    filterAuditLogsForChild(logs, 'child-a').map((log) => log.id),
+    ['1']
+  );
+});
 
 // BUG-03 regression: the Vite dev-server proxy must not rewrite the request
 // Host/Origin toward the backend target (http://127.0.0.1:8000). If it did,

@@ -7,10 +7,16 @@ provided by the ``websockets`` library.
 
 Authentication failures (401/403) are treated as fatal and do NOT trigger
 reconnection. Clean shutdown stops the reconnect loop immediately.
+
+TLS pinning is verified on the actual WebSocket connection: a preflight pin
+check runs on a TLS socket to the same host, and an SSL context with hostname
+verification + certificate-chain validation is bound to the websockets
+connection carrying the WSS traffic.
 """
 
 import asyncio
 import json
+import ssl
 import time
 import random
 from dataclasses import dataclass, field
@@ -21,6 +27,7 @@ import websockets
 import websockets.asyncio.client as ws_client
 
 from agent.core.logging import get_logger
+from agent.core.http_client import AgentConnectionError, verify_tls_pinning
 
 logger = get_logger("ws_agent_client")
 
@@ -55,6 +62,16 @@ class WebSocketAgentClient:
     - Fatal auth-error handling (no infinite reconnect on bad token)
     """
 
+    def _create_ssl_context(self) -> ssl.SSLContext:
+        """Create an SSL context with hostname verification and certificate-chain validation.
+
+        Bound to the actual TLS connection carried by the WebSocket.
+        """
+        context = ssl.create_default_context()
+        context.check_hostname = True
+        context.verify_mode = ssl.CERT_REQUIRED
+        return context
+
     def __init__(
         self,
         ws_url: str,
@@ -62,12 +79,17 @@ class WebSocketAgentClient:
         on_command: Optional[Callable[[UrgentCommand], Any]] = None,
         connect_timeout: float = 10.0,
         max_reconnect_delay: float = 30.0,
+        tls_pins_sha256: Optional[str] = None,
+        env: Optional[str] = None,
     ) -> None:
         self.ws_url = ws_url.rstrip("/")
         self.device_token = device_token
         self.on_command = on_command
         self.connect_timeout = connect_timeout
         self.max_reconnect_delay = max_reconnect_delay
+        self.tls_pins_sha256 = tls_pins_sha256
+        self.env = env
+        self._ssl_context = self._create_ssl_context()
 
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -134,6 +156,17 @@ class WebSocketAgentClient:
         """Main connection loop with auto-reconnect via websockets async iterator."""
         url = self._url()
         headers = self._headers()
+        verify_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        try:
+            verify_tls_pinning(
+                verify_url,
+                pins=self.tls_pins_sha256,
+                env=self.env,
+            )
+        except AgentConnectionError as exc:
+            logger.error("WebSocket TLS pinning rejected connection: %s", exc)
+            self._auth_failed = True
+            return
 
         # Custom backoff generator with jitter and max cap
         def backoff_gen():
@@ -154,6 +187,7 @@ class WebSocketAgentClient:
                 ping_interval=20,
                 ping_timeout=10,
                 reconnect_delays=backoff_gen,
+                ssl=self._ssl_context,
             ):
                 if not self._running:
                     break

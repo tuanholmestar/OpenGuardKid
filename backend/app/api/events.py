@@ -110,6 +110,11 @@ def ingest_event(
     # Ownership: device_id in payload must match authenticated device
     if data.device_id != device.id:
         raise HTTPException(status_code=403, detail="Event device_id does not match authenticated device")
+    if device.pending_data_wipe_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Device data wipe is pending; event ingestion is temporarily blocked",
+        )
 
     # Ownership: child_id must match the device's child
     if data.child_id != device.child_id:
@@ -246,6 +251,12 @@ def ingest_events_batch(
     single-event ingestion is required. Ownership and integrity checks still
     apply to every event in the batch.
     """
+    if device.pending_data_wipe_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Device data wipe is pending; event ingestion is temporarily blocked",
+        )
+
     results: List[EventResponse] = []
     for event_data in data.events:
         # Ownership checks

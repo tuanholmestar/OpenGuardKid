@@ -1,5 +1,7 @@
 """Shared pytest fixtures for OpenGuard Kids backend tests."""
 
+import base64
+import os
 import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
@@ -8,6 +10,14 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
+
+# Task A: AES-GCM tests require a key. Provide a deterministic test key so the
+# full suite runs without external configuration. Production must supply its own
+# via OGK_AES_GCM_KEY; the app never falls back to plaintext when the key is absent.
+os.environ.setdefault(
+    "OGK_AES_GCM_KEY",
+    base64.urlsafe_b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii"),
+)
 
 from backend.app.core.database import Base, get_db
 from backend.app.main import app

@@ -71,4 +71,5 @@ class AuditAction:
     PARENT_LOGOUT = "parent_logout"
     PARENT_REGISTERED = "parent_registered"
     DELETE_CHILD_DATA = "delete_child_data"
+    LEGAL_UNINSTALL_CONFIRMED = "legal_uninstall_confirmed"
 

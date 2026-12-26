@@ -296,3 +296,10 @@ class EventStore:
                 (cutoff.isoformat(),),
             )
         return cursor.rowcount
+
+    def clear_all_events(self) -> int:
+        """Delete the local event outbox/cache without resetting quota usage."""
+        with self.connection:
+            event_cursor = self.connection.execute("DELETE FROM events")
+            deleted_events = event_cursor.rowcount
+        return int(deleted_events)

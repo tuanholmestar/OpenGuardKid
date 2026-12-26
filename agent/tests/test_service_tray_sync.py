@@ -376,6 +376,63 @@ def test_tray_app_snapshot_and_callbacks():
     assert len(dispatcher.history) == 2
 
 
+def test_tray_missing_icon_stops_agent_and_never_exposes_hide_menu(monkeypatch):
+    import agent.tray.tray_app as tray_module
+
+    stopped = []
+    dispatcher = NotificationDispatcher()
+    tray = AgentTrayApp(
+        status_provider=lambda: TrayStatusSnapshot(paired=True, online=True),
+        dispatcher=dispatcher,
+        on_quit=lambda: stopped.append(True),
+    )
+
+    monkeypatch.setattr(tray_module, "HAS_PYSTRAY", False)
+    assert tray.start() is False
+    assert stopped == [True]
+    assert tray._icon is None
+
+
+def test_tray_start_dispatches_startup_notification(monkeypatch):
+    import agent.tray.tray_app as tray_module
+
+    class _MenuItem:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+
+    class _Menu:
+        def __init__(self, *items):
+            self.items = items
+
+    class _FakeIcon:
+        def __init__(self, *args, **kwargs):
+            self.args = args
+
+        def run(self):
+            return None
+
+        def stop(self):
+            return None
+
+    monkeypatch.setattr(tray_module, "HAS_PYSTRAY", True)
+    monkeypatch.setattr(tray_module, "_create_shield_icon_image", lambda: object())
+    monkeypatch.setattr(tray_module, "pystray", type(
+        "FakePystray",
+        (),
+        {"Menu": _Menu, "MenuItem": _MenuItem, "Icon": _FakeIcon, "Menu.SEPARATOR": object()},
+    ), raising=False)
+
+    dispatcher = NotificationDispatcher()
+    tray = AgentTrayApp(
+        status_provider=lambda: TrayStatusSnapshot(paired=True, online=True),
+        dispatcher=dispatcher,
+    )
+
+    assert tray.start() is True
+    assert any(title == "OpenGuard Kids — Agent đã khởi động" for title, _ in dispatcher.history)
+    tray.stop()
+
+
 def test_warning_tracker_thresholds_and_reset_on_bonus_time():
     tracker = WarningTracker()
 

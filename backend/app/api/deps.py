@@ -1,6 +1,7 @@
 """FastAPI dependencies for ownership validation and device authentication."""
 
 from fastapi import Depends, Header, HTTPException
+from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,17 @@ from backend.app.services.ownership import (
     OwnershipError,
 )
 from backend.app.core.config import ALLOWED_ORIGINS
+
+
+def require_roles(*allowed_roles: str):
+    """Create a dependency that rejects authenticated users outside allowed roles."""
+    def dependency(auth: tuple = Depends(get_current_parent)) -> tuple:
+        parent = auth[1]
+        role = getattr(parent, "role", "parent")
+        if role not in allowed_roles:
+            raise HTTPException(status_code=403, detail="Insufficient role")
+        return auth
+    return dependency
 
 
 async def require_child_access(
@@ -43,7 +55,24 @@ async def require_child_access(
         HTTPException 404: If child not found or not owned by parent
     """
     parent = auth[1]
-    
+
+    role = getattr(parent, "role", "parent")
+    if role == "child-view":
+        if parent.child_view_child_id != child_id:
+            raise HTTPException(status_code=403, detail="Child view is restricted to its assigned child")
+        child = db.get(Child, child_id)
+        if child is None:
+            raise HTTPException(status_code=404, detail="Child not found")
+        return (parent, child)
+    if role == "admin":
+        child = db.get(Child, child_id)
+        if child is None:
+            raise HTTPException(status_code=404, detail="Child not found")
+        # Admin does not bypass ownership: must own the child
+        if child.parent_id != parent.id:
+            raise HTTPException(status_code=404, detail="Child not found")
+        return (parent, child)
+
     try:
         child = get_child_for_parent(db, child_id, parent.id)
     except Exception as e:
@@ -75,7 +104,20 @@ async def require_device_access(
         HTTPException 404: If device not found or not owned by parent
     """
     parent = auth[1]
-    
+
+    role = getattr(parent, "role", "parent")
+    if role in ("child-view", "admin"):
+        device = db.get(Device, device_id)
+        if device is None:
+            raise HTTPException(status_code=404, detail="Device not found")
+        # Admin does not bypass ownership: must own the device through its child
+        child = db.get(Child, device.child_id)
+        if child is None or child.parent_id != parent.id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        if role == "child-view" and device.child_id != parent.child_view_child_id:
+            raise HTTPException(status_code=403, detail="Child view is restricted to its assigned child")
+        return (parent, device)
+
     try:
         device = get_device_for_parent(db, device_id, parent.id)
     except Exception as e:
@@ -129,5 +171,11 @@ async def get_current_device(
     # Reject revoked / deactivated devices
     if not device.is_active:
         raise HTTPException(status_code=401, detail="Device revoked or deactivated")
+    if device.access_token_expires_at is not None:
+        expires_at = device.access_token_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) >= expires_at:
+            raise HTTPException(status_code=401, detail="Device access token expired")
     
     return device

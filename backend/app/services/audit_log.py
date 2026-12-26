@@ -9,12 +9,13 @@ from sqlalchemy.orm import Session
 
 from backend.app.models import AuditLog, Parent
 from backend.app.core.config import TRUSTED_PROXY_COUNT
+from backend.app.core.crypto import encrypt_sensitive, decrypt_sensitive, EncryptionKeyError
 
 
 def _get_client_ip(request) -> str:
     """
     Get client IP address from request.
-    
+
     Uses X-Forwarded-For if trusted proxy is configured, otherwise uses direct connection.
     """
     if TRUSTED_PROXY_COUNT > 0:
@@ -26,7 +27,7 @@ def _get_client_ip(request) -> str:
             if len(ips) > TRUSTED_PROXY_COUNT:
                 return ips[-(TRUSTED_PROXY_COUNT + 1)]
             return ips[0]
-    
+
     # Fallback to direct connection
     if request.client:
         return request.client.host
@@ -51,6 +52,30 @@ def _sanitize_value(value: Any) -> Any:
     elif isinstance(value, list):
         return [_sanitize_value(v) for v in value]
     return value
+
+
+def _decrypt_encrypted_field(
+    encrypted: Optional[str],
+    plaintext: Optional[str],
+    field_name: str,
+) -> Optional[str]:
+    """
+    Decrypt an encrypted audit-log value, falling back to plaintext legacy data.
+
+    Task A: new writes populate the encrypted column; legacy rows (encrypted is NULL)
+    are read from plaintext. If an encrypted value exists but decryption fails, we
+    raise rather than silently falling back to plaintext (which could be stale/missing).
+    """
+    if encrypted is not None:
+        try:
+            return decrypt_sensitive(encrypted)
+        except EncryptionKeyError:
+            # If we have encrypted data but can't decrypt it (missing/wrong key),
+            # we must NOT fall back to plaintext. The plaintext column may be
+            # stale or absent, and falling back would leak or return incorrect data.
+            raise
+    # Legacy row: encrypted column not yet populated (pre-backfill or pre-encryption).
+    return plaintext
 
 
 def create_audit_log(
@@ -86,7 +111,12 @@ def create_audit_log(
     # Sanitize sensitive data
     sanitized_old = _sanitize_value(old_value) if old_value else None
     sanitized_new = _sanitize_value(new_value) if new_value else None
-    
+
+    # Task A: Encrypt old_value/new_value at rest via AES-GCM.
+    # New writes populate the encrypted columns and never write plaintext.
+    old_ciphertext = encrypt_sensitive(json.dumps(sanitized_old)) if sanitized_old else None
+    new_ciphertext = encrypt_sensitive(json.dumps(sanitized_new)) if sanitized_new else None
+
     audit_log = AuditLog(
         parent_id=parent_id,
         child_id=child_id,
@@ -94,13 +124,31 @@ def create_audit_log(
         action=action,
         target_type=target_type,
         target_id=target_id,
-        old_value=json.dumps(sanitized_old) if sanitized_old else None,
-        new_value=json.dumps(sanitized_new) if sanitized_new else None,
+        old_value_encrypted=old_ciphertext,
+        new_value_encrypted=new_ciphertext,
         ip_address=ip_address,
     )
     db.add(audit_log)
     db.flush()
     return audit_log
+
+
+def get_audit_log_plaintext(log: AuditLog) -> tuple[Optional[str], Optional[str]]:
+    """
+    Decrypt old_value/new_value from an AuditLog ORM object.
+
+    Returns (old_value, new_value) as JSON strings (or None).
+    New rows have encrypted columns populated; legacy rows have plaintext in
+    old_value/new_value. If decryption of an encrypted value fails, we raise
+    rather than silently returning stale plaintext.
+    """
+    old_plain = _decrypt_encrypted_field(
+        log.old_value_encrypted, log.old_value, "old_value"
+    )
+    new_plain = _decrypt_encrypted_field(
+        log.new_value_encrypted, log.new_value, "new_value"
+    )
+    return old_plain, new_plain
 
 
 def get_audit_logs(
@@ -112,13 +160,13 @@ def get_audit_logs(
 ) -> tuple[List[AuditLog], int]:
     """
     Get audit logs for a parent with optional filters.
-    
+
     Returns:
         Tuple of (logs, total_count)
     """
     query = select(AuditLog).where(AuditLog.parent_id == parent_id)
     count_query = select(func.count(AuditLog.id)).where(AuditLog.parent_id == parent_id)
-    
+
     if filters:
         if filters.get("action"):
             query = query.where(AuditLog.action == filters["action"])
@@ -138,14 +186,14 @@ def get_audit_logs(
         if filters.get("end_date"):
             query = query.where(AuditLog.created_at <= filters["end_date"])
             count_query = count_query.where(AuditLog.created_at <= filters["end_date"])
-    
+
     # Order by created_at desc
     query = query.order_by(AuditLog.created_at.desc())
-    
+
     # Pagination
     query = query.offset((page - 1) * page_size).limit(page_size)
-    
+
     logs = db.execute(query).scalars().all()
     total = db.execute(count_query).scalar() or 0
-    
+
     return logs, total

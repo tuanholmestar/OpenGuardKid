@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, String
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -34,8 +34,16 @@ class Child(Base):
     parent_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("parents.id", ondelete="CASCADE"), nullable=False
     )
-    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     age: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # AES-GCM encrypted versions of name/age (Task A: at-rest field encryption).
+    # name_encrypted/age_encrypted take precedence over name/age when populated.
+    # name/age are nullable so new writes can omit them and rely on encrypted columns.
+    # Backfilled by migration for legacy rows; new writes always populate the
+    # encrypted columns and never write plaintext. Plaintext columns remain
+    # nullable/legacy and are only read as a last-resort fallback before backfill.
+    name_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    age_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     bonus_today_min: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     bonus_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utc_now)

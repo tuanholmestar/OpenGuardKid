@@ -556,6 +556,11 @@ class TestChildDataDeletion:
         assert db_session.query(Event).filter(Event.child_id == child1.id).count() == 0
         assert db_session.query(Event).filter(Event.child_id == child2.id).count() == 2
 
+        db_session.refresh(device1)
+        assert device1.pending_data_wipe_at is not None
+        db_session.refresh(device2)
+        assert device2.pending_data_wipe_at is None
+
         # Child profile itself still exists
         assert db_session.get(Child, child1.id) is not None
 

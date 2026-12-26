@@ -38,6 +38,7 @@ class AgentConfig:
     ed25519_key_id: Optional[str]
     env: str = ENV_PRODUCTION
     allow_checksum_only_dev: bool = False
+    tls_pins_sha256: Optional[str] = None
 
     @classmethod
     def from_env(cls) -> "AgentConfig":
@@ -57,6 +58,7 @@ class AgentConfig:
             raise ValueError("OGK_ENV must be 'production' or 'development'")
         env = ENV_DEVELOPMENT if env_raw == ENV_DEVELOPMENT else ENV_PRODUCTION
         allow_checksum_only_dev = _parse_bool_env("OGK_ALLOW_CHECKSUM_ONLY_DEV", False)
+        tls_pins_sha256 = os.getenv("OGK_TLS_PINS_SHA256")
 
         return cls(
             backend_base_url=backend_base_url,
@@ -70,6 +72,7 @@ class AgentConfig:
             ed25519_key_id=ed25519_key_id,
             env=env,
             allow_checksum_only_dev=allow_checksum_only_dev,
+            tls_pins_sha256=tls_pins_sha256,
         )
 
     def validate_for_pairing(self) -> None:

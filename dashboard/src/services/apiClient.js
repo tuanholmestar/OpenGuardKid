@@ -153,7 +153,7 @@ function normalizeDevice(d) {
   };
 }
 
-function normalizeAuditLog(log) {
+export function normalizeAuditLog(log) {
   const fmt = (v) => {
     if (v == null) return '—';
     if (typeof v === 'string') return v;
@@ -162,11 +162,23 @@ function normalizeAuditLog(log) {
   return {
     id: String(log.id),
     actor: log.actor || 'Hệ thống',
+    action: log.action || '',
+    targetType: log.target_type || '',
+    targetId: log.target_id || '',
+    childId: log.child_id || '',
     timestamp: log.created_at || log.timestamp || '—',
     ip: log.ip_address || log.ip || '—',
     oldValue: fmt(log.old_value ?? log.oldValue),
     newValue: fmt(log.new_value ?? log.newValue),
   };
+}
+
+export function filterAuditLogsForChild(logs, childId) {
+  if (!Array.isArray(logs) || !childId) return [];
+  return logs.filter((log) => {
+    if (log.childId === childId) return true;
+    return log.targetType === 'child' && log.targetId === childId;
+  });
 }
 
 function toPolicyApiPayload(child, overrides = {}) {

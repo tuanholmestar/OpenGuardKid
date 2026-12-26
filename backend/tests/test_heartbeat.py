@@ -113,6 +113,54 @@ class TestHeartbeat:
         assert device.os_version == "Windows 11"
         assert device.ip_address == "192.168.1.100"
 
+    def test_pending_data_wipe_is_returned_and_cleared_by_ack(self, client, db_session):
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "heartbeatwipe@example.com"
+        )
+        device = db_session.get(Device, device_id)
+        wipe_requested_at = datetime.now(timezone.utc)
+        device.pending_data_wipe_at = wipe_requested_at
+        db_session.commit()
+
+        response = client.post(
+            "/heartbeat",
+            json={"policy_version": 0},
+            headers=_native_agent_headers(device_token),
+        )
+        assert response.status_code == 200
+        pending_at = response.json()["pending_data_wipe_at"]
+        assert pending_at is not None
+
+        ack_response = client.post(
+            "/heartbeat",
+            json={
+                "policy_version": 0,
+                "data_wipe_completed_at": pending_at,
+            },
+            headers=_native_agent_headers(device_token),
+        )
+        assert ack_response.status_code == 200
+        assert ack_response.json()["pending_data_wipe_at"] is None
+        db_session.refresh(device)
+        assert device.pending_data_wipe_at is None
+
+    def test_wipe_ack_mismatched_request_is_rejected(self, client, db_session):
+        headers, child_id, device_id, device_token = _create_test_setup(
+            client, db_session, "heartbeatwipe-mismatch@example.com"
+        )
+        device = db_session.get(Device, device_id)
+        device.pending_data_wipe_at = datetime.now(timezone.utc)
+        db_session.commit()
+
+        mismatch_at = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        response = client.post(
+            "/heartbeat",
+            json={"policy_version": 0, "data_wipe_completed_at": mismatch_at},
+            headers=_native_agent_headers(device_token),
+        )
+
+        assert response.status_code == 409
+
     def test_heartbeat_ignores_agent_reported_lock_status(self, client, db_session):
         """Agent-reported is_locked/lock_message is IGNORED (Backend-authoritative).
         

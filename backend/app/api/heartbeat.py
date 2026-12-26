@@ -1,12 +1,12 @@
 """Heartbeat API routes for Windows Agent."""
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import select, or_
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select, or_, delete
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 
 from backend.app.core.database import get_db
-from backend.app.models import Device, Policy, Child, Command
+from backend.app.models import Device, Policy, Child, Command, Event
 from backend.app.schemas.heartbeat import HeartbeatRequest, HeartbeatResponse
 from backend.app.api.deps import get_current_device
 
@@ -52,6 +52,22 @@ def heartbeat(
     # in this request is stored below as agent-reported telemetry and
     # is not treated as proof that a policy was verified or applied.
     previous_applied_policy_version = device.applied_policy_version
+
+    if data.data_wipe_completed_at is not None:
+        wipe_at = device.pending_data_wipe_at
+        if wipe_at is not None:
+            completed_at = data.data_wipe_completed_at
+            if completed_at.tzinfo is None:
+                completed_at = completed_at.replace(tzinfo=timezone.utc)
+            if abs((completed_at - wipe_at).total_seconds()) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Data wipe acknowledgment does not match the pending wipe request",
+                )
+            # Close the race: remove events that may have arrived before
+            # the ingestion guard or in a concurrent request.
+            db.execute(delete(Event).where(Event.child_id == device.child_id))
+            device.pending_data_wipe_at = None
 
     # Latest active policy version for this device's child (Backend-authoritative)
     active_policy = db.execute(
@@ -114,4 +130,9 @@ def heartbeat(
         policy_updated=policy_updated,
         commands=commands_payload,
         server_time=datetime.now(timezone.utc).isoformat(),
+        pending_data_wipe_at=(
+            device.pending_data_wipe_at.isoformat()
+            if device.pending_data_wipe_at
+            else None
+        ),
     )

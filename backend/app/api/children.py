@@ -17,6 +17,7 @@ from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
+from backend.app.core.crypto import encrypt_sensitive, decrypt_sensitive, EncryptionKeyError
 
 router = APIRouter(prefix="/children", tags=["Children"])
 
@@ -34,7 +35,22 @@ def get_effective_bonus_today_min(child: Child, today: date | None = None) -> in
 
 
 def _child_to_response(child: Child) -> ChildResponse:
-    """Convert Child model to ChildResponse schema."""
+    """Convert Child model to ChildResponse schema.
+
+    Task A: name/age are AES-GCM encrypted at rest. We read from the encrypted
+    columns when populated and fall back to plaintext for legacy un-backfilled rows.
+    """
+    def _decrypt(encrypted: str | None, plaintext: str | None) -> str | None:
+        if encrypted is not None:
+            return decrypt_sensitive(encrypted)
+        return plaintext
+
+    decrypted_name = _decrypt(child.name_encrypted, child.name)
+    decrypted_age = (
+        _decrypt(child.age_encrypted, str(child.age))
+        if (child.age_encrypted is not None or child.age is not None)
+        else None
+    )
     today = datetime.now(timezone.utc).date()
     effective_bonus = get_effective_bonus_today_min(child, today)
     effective_bonus_date = (
@@ -45,13 +61,42 @@ def _child_to_response(child: Child) -> ChildResponse:
     return ChildResponse(
         id=child.id,
         parent_id=child.parent_id,
-        name=child.name,
-        age=child.age,
+        name=decrypted_name,
+        age=int(decrypted_age) if decrypted_age is not None else None,
         bonus_today_min=effective_bonus,
         bonus_date=effective_bonus_date,
         created_at=child.created_at.isoformat() if child.created_at else None,
         updated_at=child.updated_at.isoformat() if child.updated_at else None,
     )
+
+
+def _encrypt_name_age(name: str, age: int | None) -> tuple[str | None, str | None]:
+    """Encrypt child name and age for AES-GCM at-rest storage (Task A)."""
+    name_ct = encrypt_sensitive(name)
+    age_ct = encrypt_sensitive(str(age)) if age is not None else None
+    return name_ct, age_ct
+
+
+def _encrypt_name(name: str) -> str:
+    """Encrypt a child name for AES-GCM at-rest storage (Task A)."""
+    return encrypt_sensitive(name)
+
+
+def _encrypt_age(age: int) -> str:
+    """Encrypt a child age for AES-GCM at-rest storage (Task A)."""
+    return encrypt_sensitive(str(age))
+
+
+def _decrypt_name_age(child: Child) -> tuple[str | None, int | None]:
+    """Decrypt a child's name/age from encrypted columns (Task A)."""
+    def _decrypt(encrypted: str | None, plaintext: str | None) -> str | None:
+        if encrypted is not None:
+            return decrypt_sensitive(encrypted)
+        return plaintext
+
+    name = _decrypt(child.name_encrypted, child.name)
+    age = _decrypt(child.age_encrypted, str(child.age)) if (child.age_encrypted is not None or child.age is not None) else None
+    return name, (int(age) if age is not None else None)
 
 
 @router.get(
@@ -92,11 +137,15 @@ def create_child(
     import secrets
     child_id = secrets.token_urlsafe(24)
 
+    # Task A: Encrypt name/age at rest. Do not write plaintext for new rows.
+    name_ct, age_ct = _encrypt_name_age(data.name, data.age)
     child = Child(
         id=child_id,
         parent_id=parent.id,
-        name=data.name,
-        age=data.age,
+        name=None,
+        age=None,
+        name_encrypted=name_ct,
+        age_encrypted=age_ct,
         bonus_today_min=0,
     )
     db.add(child)
@@ -110,7 +159,7 @@ def create_child(
         target_type="child",
         target_id=child.id,
         child_id=child.id,
-        new_value={"id": child.id, "name": child.name, "age": child.age},
+        new_value={"id": child.id, "name": data.name, "age": data.age},
     )
 
     return _child_to_response(child)
@@ -158,26 +207,29 @@ def update_child(
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
-    # Store old values for audit log
-    old_value = {"name": child.name, "age": child.age}
+    # Store old values for audit log (decrypt current values first)
+    old_plain_name, old_plain_age = _decrypt_name_age(child)
+    old_value = {"name": old_plain_name, "age": old_plain_age}
 
-    # Update only provided fields
+    # Update only provided fields (Task A: encrypt at rest, no plaintext for new writes)
     if data.name is not None:
-        child.name = data.name
+        child.name = None
+        child.name_encrypted = _encrypt_name(data.name)
     if data.age is not None:
-        child.age = data.age
+        child.age = None
+        child.age_encrypted = _encrypt_age(data.age)
 
     db.commit()
     db.refresh(child)
 
     # Audit log
-    new_value = {"name": child.name, "age": child.age}
+    new_plain_name, new_plain_age = _decrypt_name_age(child)
+    new_value = {"name": new_plain_name, "age": new_plain_age}
     create_audit_log(
         db, request, parent.id,
         action=AuditAction.CHILD_CREATED,  # Reuse action for update
         target_type="child",
         target_id=child.id,
-        child_id=child.id,
         old_value=old_value,
         new_value=new_value,
     )
@@ -205,8 +257,9 @@ def delete_child(
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
-    # Store values for audit log before deletion
-    old_value = {"id": child.id, "name": child.name, "age": child.age}
+    # Store values for audit log before deletion (decrypt current values)
+    old_plain_name, old_plain_age = _decrypt_name_age(child)
+    old_value = {"id": child.id, "name": old_plain_name, "age": old_plain_age}
 
     db.delete(child)
     db.commit()

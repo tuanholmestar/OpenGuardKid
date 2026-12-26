@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import PlayfulMascot, { FloatingClouds, KidAvatar } from './PlayfulMascot';
-import { apiClient } from '../services/apiClient';
+import { apiClient, filterAuditLogsForChild } from '../services/apiClient';
 
 const EXTRA_TIME_CHIPS = ['+15 phút', '+30 phút', '+45 phút'];
 const DOMAIN_CHIPS = ['olm.vn', 'vio.edu.vn', 'scratch.mit.edu'];
@@ -40,6 +40,8 @@ export default function ChildView({
     setFeedback(null);
     setReason('');
   }, [activeChild.id]);
+
+  const childAuditLogs = filterAuditLogsForChild(auditLogs, activeChild.id);
 
   const remaining = Math.max(0, activeChild.dailyLimitMin - activeChild.usedTodayMin);
   const pctUsed =
@@ -370,10 +372,10 @@ export default function ChildView({
               ✓ Guardy tôn trọng riêng tư: không đọc tin nhắn và không chụp màn hình của em.
             </p>
 
-            {auditLogs?.length > 0 && (
+            {childAuditLogs.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-extrabold text-slate-600">Thay đổi gần đây từ Bố/Mẹ:</p>
-                {auditLogs.slice(0, 5).map((log) => (
+                {childAuditLogs.slice(0, 5).map((log) => (
                   <div
                     key={log.id}
                     className="rounded-xl bg-[#FFFDF7] border border-amber-100 px-3 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1"

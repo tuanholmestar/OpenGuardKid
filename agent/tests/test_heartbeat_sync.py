@@ -113,6 +113,7 @@ def test_heartbeat_payload_contains_only_allowed_backend_fields():
         "agent_version",
         "os_version",
         "ip_address",
+        "data_wipe_completed_at",
     }
     payload = build_heartbeat_payload(
         policy_version=3,
@@ -153,6 +154,33 @@ async def test_send_heartbeat_success():
     args, kwargs = post_mock.call_args
     assert args[0] == "/heartbeat"
     assert kwargs["device_token"] == "secret-device-token"
+
+
+@pytest.mark.asyncio
+async def test_send_heartbeat_reports_local_data_wipe_completion(tmp_path):
+    post_mock = AsyncMock(
+        return_value={
+            "policy_version": 1,
+            "policy_updated": False,
+            "commands": [],
+            "server_time": "2026-12-26T12:00:00Z",
+            "pending_data_wipe_at": None,
+        }
+    )
+    client = _FakeAsyncHTTPClient(post_mock=post_mock)
+    completed_at = datetime(2026, 12, 26, 12, 1, 0, tzinfo=timezone.utc)
+
+    result = await send_heartbeat(
+        client,
+        "secret-device-token",
+        policy_version=1,
+        data_wipe_completed_at=completed_at,
+    )
+
+    assert result.success is True
+    assert result.pending_data_wipe_at is None
+    sent_payload = post_mock.await_args.kwargs["json_data"]
+    assert sent_payload["data_wipe_completed_at"] == completed_at.isoformat()
 
 
 @pytest.mark.asyncio

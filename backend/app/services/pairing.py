@@ -97,7 +97,7 @@ def verify_pairing_code(
     db: Session,
     child_id: str,
     raw_code: str,
-) -> tuple[Device, str]:
+) -> tuple[Device, str, str]:
     """
     Verify a pairing code and create device if valid.
     
@@ -171,14 +171,20 @@ def verify_pairing_code(
         
         # Create device within the same transaction
         device_id = secrets.token_urlsafe(24)
-        device_token = _generate_device_token()
-        device_token_hash = _hash_token(device_token)
+        access_token = _generate_device_token()
+        refresh_token = _generate_device_token()
+        access_token_hash = _hash_token(access_token)
+        refresh_token_hash = _hash_token(refresh_token)
+        now = utc_now()
 
         device = Device(
             id=device_id,
             child_id=child_id,
             name=device_name,
-            device_token_hash=device_token_hash,
+            device_token_hash=access_token_hash,
+            access_token_expires_at=now + timedelta(minutes=15),
+            refresh_token_hash=refresh_token_hash,
+            refresh_token_expires_at=now + timedelta(days=30),
             applied_policy_version=0,
         )
         db.add(device)
@@ -187,7 +193,7 @@ def verify_pairing_code(
         db.commit()
         db.refresh(device)
         
-        return device, device_token
+        return device, access_token, refresh_token
     
     # No code with this hash exists for this child
     # This is a wrong code - increment failed_attempts on all unused codes for this child

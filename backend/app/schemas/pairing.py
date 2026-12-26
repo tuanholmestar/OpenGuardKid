@@ -41,5 +41,23 @@ class PairingVerifyResponse(BaseModel):
 
     device: dict
     device_token: str
+    refresh_token: Optional[str] = None
+    access_token_expires_in: int = 15 * 60
     state: dict
+
+
+class PairingRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(..., min_length=1, max_length=64)
+    refresh_token: str = Field(..., min_length=32, max_length=512)
+
+
+class PairingRefreshResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str
+    device_token: str
+    refresh_token: str
+    access_token_expires_in: int = 15 * 60
 

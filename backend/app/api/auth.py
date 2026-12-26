@@ -98,6 +98,11 @@ def require_csrf(
     db: Session = Depends(get_db),
 ) -> None:
     """Dependency to validate CSRF token and Origin for mutating requests."""
+    if session_token:
+        auth_service = AuthService(db)
+        parent = auth_service.get_current_user(session_token)
+        if parent and getattr(parent, "role", "parent") == "child-view":
+            raise HTTPException(status_code=403, detail="Child view cannot modify data")
     # Check Origin/Referer for additional CSRF protection
     from backend.app.core.config import ALLOWED_ORIGINS
     if not validate_origin(request, ALLOWED_ORIGINS):
@@ -131,6 +136,10 @@ def require_csrf_or_origin(
     
     # For authenticated requests, also require CSRF token
     if session_token:
+        auth_service = AuthService(db)
+        parent = auth_service.get_current_user(session_token)
+        if parent and getattr(parent, "role", "parent") == "child-view":
+            raise HTTPException(status_code=403, detail="Child view cannot modify data")
         if not csrf_token:
             raise HTTPException(status_code=403, detail="CSRF token required")
         if not validate_csrf_token(db, session_token, csrf_token):

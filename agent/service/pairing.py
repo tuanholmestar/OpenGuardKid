@@ -6,7 +6,15 @@ from typing import Optional
 from agent.config import AgentConfig, save_device_id, save_child_id, load_device_id, clear_pairing_data
 from agent.core.http_client import HTTPClient, AgentAPIError, AgentConnectionError, AgentTimeoutError
 from agent.core.logging import get_logger
-from agent.storage.credentials import save_device_token, load_device_token, has_device_token, delete_device_token
+from agent.storage.credentials import (
+    save_device_token,
+    load_device_token,
+    save_refresh_token,
+    load_refresh_token,
+    delete_refresh_token,
+    has_device_token,
+    delete_device_token,
+)
 
 logger = get_logger("pairing")
 
@@ -17,6 +25,7 @@ class PairingResult:
     success: bool
     device_id: Optional[str] = None
     device_token: Optional[str] = None
+    refresh_token: Optional[str] = None
     child_id: Optional[str] = None
     error: Optional[str] = None
     error_code: Optional[int] = None
@@ -90,6 +99,7 @@ async def verify_pairing_code(
     try:
         device = response.get("device", {})
         device_token = response.get("device_token")
+        refresh_token = response.get("refresh_token")
         device_id = device.get("id")
         child_id = device.get("child_id")
 
@@ -112,6 +122,8 @@ async def verify_pairing_code(
     # Save device token to DPAPI
     try:
         save_device_token(device_token)
+        if refresh_token:
+            save_refresh_token(refresh_token)
     except Exception as e:
         logger.error("Failed to save device token: %s", e)
         return PairingResult(success=False, error=f"Failed to store credentials: {e}")
@@ -126,6 +138,7 @@ async def verify_pairing_code(
         success=True,
         device_id=device_id,
         device_token=device_token,
+        refresh_token=refresh_token,
         child_id=child_id,
     )
 
@@ -139,6 +152,7 @@ async def clear_pairing(config: AgentConfig) -> bool:
     """Clear all pairing data (for re-pairing)."""
     from agent.config import clear_pairing_data
     delete_device_token()
+    delete_refresh_token()
     clear_pairing_data()
     logger.info("Pairing data cleared")
     return True
@@ -147,3 +161,55 @@ async def clear_pairing(config: AgentConfig) -> bool:
 async def get_stored_device_token() -> Optional[str]:
     """Get stored device token for API authentication."""
     return load_device_token()
+
+
+async def refresh_device_tokens(http_client: HTTPClient) -> PairingResult:
+    """Refresh access and refresh tokens using device-bound refresh credentials.
+
+    Uses an independent HTTPClient instance for the refresh request so the
+    shared client (and its in-flight TLS connection) used by the caller is not
+    closed or clobbered by the refresh flow.
+    """
+    device_id = load_device_id()
+    refresh_token = load_refresh_token()
+    if not device_id or not refresh_token:
+        return PairingResult(success=False, error="Missing refresh credentials", error_code=401)
+
+    # Independent client for refresh: avoids re-entering the caller's
+    # HTTPClient context manager which would close the active client before
+    # the original request retries.
+    refresh_client = HTTPClient(
+        base_url=http_client.base_url,
+        timeout=http_client.timeout,
+        agent_version=http_client.agent_version,
+        tls_pins_sha256=http_client.tls_pins_sha256,
+        env=http_client.env,
+    )
+    try:
+        async with refresh_client:
+            response = await refresh_client.post(
+                "/pairing/refresh",
+                {
+                    "device_id": device_id,
+                    "refresh_token": refresh_token,
+                },
+            )
+    except AgentAPIError as e:
+        return PairingResult(success=False, error=str(e), error_code=e.status_code)
+    except (AgentConnectionError, AgentTimeoutError) as e:
+        return PairingResult(success=False, error=str(e), error_code=503)
+
+    access_token = response.get("device_token")
+    new_refresh_token = response.get("refresh_token")
+    returned_device_id = response.get("device_id")
+    if returned_device_id != device_id or not access_token or not new_refresh_token:
+        return PairingResult(success=False, error="Invalid refresh response", error_code=401)
+
+    save_device_token(access_token)
+    save_refresh_token(new_refresh_token)
+    return PairingResult(
+        success=True,
+        device_id=device_id,
+        device_token=access_token,
+        refresh_token=new_refresh_token,
+    )

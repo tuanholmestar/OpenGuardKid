@@ -531,6 +531,41 @@ class AgentService:
         if hb_result.server_time:
             self._clock.anchor_server_time(hb_result.server_time)
 
+        if hb_result.pending_data_wipe_at:
+            deleted_events = self.store.clear_all_events()
+            logger.info(
+                "Parent data-wipe request completed: cleared %d cached events",
+                deleted_events,
+            )
+            try:
+                completed_at = datetime.fromisoformat(
+                    hb_result.pending_data_wipe_at.replace("Z", "+00:00")
+                )
+                if completed_at.tzinfo is None:
+                    completed_at = completed_at.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                logger.error("Invalid pending data-wipe timestamp; clearing request")
+                completed_at = now
+            hb_result = await send_heartbeat(
+                self.http_client,
+                device_token,
+                policy_version=current_version,
+                used_today_min=0,
+                is_locked=is_locked,
+                lock_message=self.command_state.lock_message,
+                paused_until=(
+                    self.command_state.paused_until
+                    if self.command_state.is_paused(now)
+                    else None
+                ),
+                agent_version=self.config.agent_version,
+                data_wipe_completed_at=completed_at,
+            )
+            if hb_result.success:
+                if hb_result.server_time:
+                    self._clock.anchor_server_time(hb_result.server_time)
+                self.backend_online = True
+
         await self._sync_access_request_statuses(now, device_token)
 
         if hb_result.commands:

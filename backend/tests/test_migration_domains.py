@@ -162,8 +162,10 @@ def test_downgrade_drops_domain_columns_and_data_then_reupgrade(tmp_path):
     _insert_policy(engine, "withdom-1", "legacy-child", blocked=["dropme.com"], allowed=[], name="WithDomains", version=1)
     engine.dispose()
 
-    # 7. Downgrade one revision: drops both domain columns (DESTRUCTIVE to domain data).
-    command.downgrade(cfg, "-1")
+    # Downgrade to the policy-domain migration revision: this drops both
+    # domain columns (DESTRUCTIVE to domain data). Newer refresh-token/RBAC
+    # migrations must remain separate from this legacy domain rollback.
+    command.downgrade(cfg, "e5f6a7b8c9d0")
     engine = _engine(db)
     cols = _columns(engine)
     assert "blocked_domains_json" not in cols

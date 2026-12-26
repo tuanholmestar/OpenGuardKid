@@ -26,6 +26,7 @@ class HeartbeatResult:
     policy_updated: bool = False
     commands: List[Dict[str, Any]] = field(default_factory=list)
     server_time: Optional[str] = None
+    pending_data_wipe_at: Optional[str] = None
     error: Optional[str] = None
     status_code: Optional[int] = None
 
@@ -40,6 +41,7 @@ def build_heartbeat_payload(
     agent_version: Optional[str] = None,
     os_version: Optional[str] = None,
     ip_address: Optional[str] = None,
+    data_wipe_completed_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Build a payload strictly matching backend `HeartbeatRequest` (`extra='forbid'`)."""
     payload: Dict[str, Any] = {
@@ -61,6 +63,8 @@ def build_heartbeat_payload(
         payload["os_version"] = f"{platform.system()} {platform.release()}"[:80]
     if ip_address is not None:
         payload["ip_address"] = str(ip_address)[:45]
+    if data_wipe_completed_at is not None:
+        payload["data_wipe_completed_at"] = data_wipe_completed_at.isoformat()
     return payload
 
 
@@ -76,6 +80,7 @@ async def send_heartbeat(
     agent_version: Optional[str] = None,
     os_version: Optional[str] = None,
     ip_address: Optional[str] = None,
+    data_wipe_completed_at: Optional[datetime] = None,
 ) -> HeartbeatResult:
     """Send POST /api/heartbeat with Bearer device token and parse backend response."""
     if not device_token:
@@ -90,6 +95,7 @@ async def send_heartbeat(
         agent_version=agent_version or http_client.agent_version,
         os_version=os_version,
         ip_address=ip_address,
+        data_wipe_completed_at=data_wipe_completed_at,
     )
 
     try:
@@ -126,4 +132,5 @@ async def send_heartbeat(
         policy_updated=bool(response.get("policy_updated", False)),
         commands=commands,
         server_time=response.get("server_time"),
+        pending_data_wipe_at=response.get("pending_data_wipe_at"),
     )

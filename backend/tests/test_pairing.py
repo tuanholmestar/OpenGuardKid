@@ -140,6 +140,41 @@ class TestPairingGenerate:
 class TestPairingVerify:
     """Test POST /pairing/verify endpoint (Agent calls this)."""
 
+    def test_refresh_rotates_tokens_and_reuses_are_revoked(self, client, db_session):
+        headers, child_id = _create_test_setup(client, db_session, "pairrefresh@example.com")
+        gen_resp = client.post("/pairing/generate", json={
+            "child_id": child_id,
+            "device_name": "Refresh Agent",
+        }, headers=headers)
+        raw_code = gen_resp.json()["code"]
+        verify_resp = client.post("/pairing/verify", json={
+            "child_id": child_id,
+            "code": raw_code,
+        }, headers={"Origin": ALLOWED_ORIGIN})
+        assert verify_resp.status_code == 200
+        data = verify_resp.json()
+        refresh_token = data["refresh_token"]
+        device_id = data["device"]["id"]
+
+        refresh_resp = client.post("/pairing/refresh", json={
+            "device_id": device_id,
+            "refresh_token": refresh_token,
+        })
+        assert refresh_resp.status_code == 200
+        rotated = refresh_resp.json()
+        assert rotated["device_id"] == device_id
+        assert rotated["device_token"] != data["device_token"]
+        assert rotated["refresh_token"] != refresh_token
+
+        reuse_resp = client.post("/pairing/refresh", json={
+            "device_id": device_id,
+            "refresh_token": refresh_token,
+        })
+        assert reuse_resp.status_code == 401
+
+        device = db_session.get(Device, device_id)
+        assert device.is_active is False
+
     def test_verify_pairing_code_success(self, client, db_session):
         """Agent can verify pairing code and get device token."""
         headers, child_id = _create_test_setup(client, db_session, "pairverify@example.com")

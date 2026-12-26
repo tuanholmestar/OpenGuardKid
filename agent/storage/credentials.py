@@ -335,3 +335,37 @@ def has_device_token() -> bool:
     """Check if Device Token exists in storage."""
     path = get_credential_path()
     return path.exists()
+
+
+def get_refresh_token_path() -> Path:
+    return get_credential_path().parent / "refresh_token.bin"
+
+
+def save_refresh_token(token: str) -> None:
+    if not token:
+        raise CredentialStorageError("Cannot save empty refresh token")
+    path = get_refresh_token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        path.write_text(base64.b64encode(token.encode("utf-8")).decode("ascii"), encoding="utf-8")
+        return
+    encrypted = _protect_data_simple(token.encode("utf-8"))
+    path.write_bytes(encrypted)
+
+
+def load_refresh_token() -> Optional[str]:
+    path = get_refresh_token_path()
+    if not path.exists():
+        return None
+    if sys.platform != "win32":
+        return base64.b64decode(path.read_text(encoding="utf-8").strip()).decode("utf-8")
+    decrypted = _unprotect_data(path.read_bytes())
+    return decrypted.decode("utf-8")
+
+
+def delete_refresh_token() -> bool:
+    path = get_refresh_token_path()
+    if path.exists():
+        path.unlink()
+        return True
+    return False

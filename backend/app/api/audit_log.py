@@ -22,7 +22,11 @@ AuthTuple = tuple["AuthService", "Parent"]
 
 
 def _log_to_response(log) -> AuditLogResponse:
-    """Convert AuditLog model to AuditLogResponse schema."""
+    """Convert AuditLog model to AuditLogResponse schema.
+
+    Task A: old_value/new_value are AES-GCM encrypted at rest. We decrypt
+    them here (falling back to plaintext for legacy un-backfilled rows).
+    """
     # Parse JSON strings to dicts if needed
     def parse_value(v):
         if v is None:
@@ -41,6 +45,10 @@ def _log_to_response(log) -> AuditLogResponse:
                 return {"value": v}
         return v
 
+    from backend.app.services.audit_log import get_audit_log_plaintext
+
+    old_plain, new_plain = get_audit_log_plaintext(log)
+
     return AuditLogResponse(
         id=log.id,
         parent_id=log.parent_id,
@@ -50,8 +58,8 @@ def _log_to_response(log) -> AuditLogResponse:
         target_type=log.target_type,
         target_id=log.target_id,
         target=f"{log.target_type}/{log.target_id}" if log.target_type and log.target_id else None,
-        old_value=parse_value(log.old_value),
-        new_value=parse_value(log.new_value),
+        old_value=parse_value(old_plain),
+        new_value=parse_value(new_plain),
         ip_address=log.ip_address,
         created_at=log.created_at.isoformat() if log.created_at else None,
     )

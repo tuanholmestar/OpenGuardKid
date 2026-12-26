@@ -37,8 +37,12 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     target_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # AES-GCM encrypted versions of old_value/new_value (Task A: at-rest field encryption).
+    # Encrypted columns take precedence over plaintext old_value/new_value when populated.
     old_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     new_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    old_value_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    new_value_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utc_now)
 

@@ -2,6 +2,7 @@
 
 import secrets
 from datetime import datetime, timezone, timedelta
+from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,6 +18,7 @@ from backend.app.schemas.devices import (
     DeviceResponse,
     DeviceStatusResponse,
     DeviceUpdateRequest,
+    LegalUninstallRequest,
 )
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.ws_agent import push_urgent_command
@@ -28,6 +30,7 @@ from backend.app.services.ownership import (
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 from backend.app.models import Command
+from backend.app.services.auth import verify_password
 
 router = APIRouter(prefix="/devices", tags=["Devices"])
 
@@ -210,6 +213,47 @@ def update_device(
     )
 
     return _device_to_response(device)
+
+
+@router.post(
+    "/{device_id}/legal-uninstall",
+    summary="Confirm and revoke a legally uninstalled device",
+    dependencies=[Depends(require_csrf)],
+)
+def confirm_legal_uninstall(
+    request: Request,
+    device_id: str,
+    data: LegalUninstallRequest,
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Require parent authentication to revoke a device for a legitimate uninstall."""
+    _, parent = auth
+    try:
+        device = get_device_for_parent(db, device_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if not verify_password(data.password, parent.password_hash):
+        raise HTTPException(status_code=403, detail="Invalid parent password")
+
+    device.is_active = False
+    device.refresh_token_hash = None
+    device.refresh_token_previous_hash = None
+    device.refresh_token_expires_at = None
+    db.commit()
+    create_audit_log(
+        db,
+        request,
+        parent.id,
+        action=AuditAction.LEGAL_UNINSTALL_CONFIRMED,
+        target_type="device",
+        target_id=device.id,
+        child_id=device.child_id,
+        old_value={"is_active": True},
+        new_value={"is_active": False, "reason": "legal_parent_authenticated_uninstall"},
+    )
+    db.commit()
+    return {"device_id": device.id, "revoked": True}
 
 
 @router.delete(

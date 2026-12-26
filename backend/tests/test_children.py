@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from backend.app.models import Parent, Child
 from backend.app.services.auth import hash_password, create_session
 from backend.app.core.config import SESSION_COOKIE_NAME, CSRF_COOKIE_NAME
+from backend.app.core.crypto import decrypt_sensitive
 
 ALLOWED_ORIGIN = "http://localhost:5173"
 
@@ -69,8 +70,13 @@ class TestChildrenCreate:
         # Verify in database
         child = db_session.get(Child, data["id"])
         assert child is not None
-        assert child.name == "Test Child"
-        assert child.age == 10
+        # Task A: name/age are AES-GCM encrypted at rest; plaintext must NOT be stored.
+        assert child.name_encrypted is not None
+        assert decrypt_sensitive(child.name_encrypted) == "Test Child"
+        assert child.age_encrypted is not None
+        assert int(decrypt_sensitive(child.age_encrypted)) == 10
+        assert child.name is None
+        assert child.age is None
         assert child.parent_id == data["parent_id"]
 
     def test_create_child_without_age(self, client):
@@ -398,7 +404,13 @@ class TestChildrenUpdate:
         # Verify in database
         db_session.refresh(db_session.get(Child, child_id))
         child = db_session.get(Child, child_id)
-        assert child.name == "Updated Name"
+        # Task A: updated name is encrypted at rest; plaintext must NOT be stored.
+        assert child.name_encrypted is not None
+        assert decrypt_sensitive(child.name_encrypted) == "Updated Name"
+        assert child.name is None
+        # Age unchanged and still encrypted with original value
+        assert child.age_encrypted is not None
+        assert int(decrypt_sensitive(child.age_encrypted)) == 10
 
     def test_update_child_age_success(self, client):
         """Parent can update their child's age."""

@@ -30,6 +30,7 @@ from agent.service.pairing import (
     verify_pairing_code,
     check_pairing_status,
     clear_pairing,
+    refresh_device_tokens,
 )
 from agent.service.windows_service import (
     install_background_service,
@@ -60,7 +61,13 @@ async def run_pairing(config: AgentConfig) -> int:
         base_url=config.backend_base_url,
         timeout=config.http_timeout_seconds,
         agent_version=config.agent_version,
+        tls_pins_sha256=config.tls_pins_sha256,
+        env=config.env,
     )
+    async def _refresh_device_callback() -> Optional[str]:
+        result = await refresh_device_tokens(http_client)
+        return result.device_token if result.success else None
+    http_client.set_refresh_callback(_refresh_device_callback)
 
     result = await verify_pairing_code(http_client, config)
 
@@ -166,7 +173,13 @@ async def run_agent(
         base_url=config.backend_base_url,
         timeout=config.http_timeout_seconds,
         agent_version=config.agent_version,
+        tls_pins_sha256=config.tls_pins_sha256,
+        env=config.env,
     )
+    async def _refresh_device_callback_runtime() -> Optional[str]:
+        result = await refresh_device_tokens(http_client)
+        return result.device_token if result.success else None
+    http_client.set_refresh_callback(_refresh_device_callback_runtime)
     classification_dataset = load_classification_dataset()
     store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
     dns_filter = DNSPolicyFilter(classification_dataset=classification_dataset)
@@ -262,6 +275,7 @@ async def run_agent(
                 on_request_extra_time=lambda val, rsn: _schedule_access_request("extra_time", val, rsn),
                 on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
                 dispatcher=notifier,
+                on_quit=lambda: stop_event.set() if stop_event is not None else None,
             )
             tray_app.start()
             tray_icon_ref["icon"] = tray_app._icon

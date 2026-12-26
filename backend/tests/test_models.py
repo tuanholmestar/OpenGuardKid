@@ -535,6 +535,35 @@ class TestAuditLogChildSoftReference:
 class TestModelImportsAndMetadata:
     """Test all models import correctly and metadata is populated."""
 
+    def test_rbac_roles_and_child_view_scope(self, db_session):
+        parent = Parent(
+            id="rbac-parent",
+            email="rbac-parent@example.com",
+            password_hash="hash",
+            full_name="RBAC Parent",
+            role="parent",
+        )
+        child_view = Parent(
+            id="rbac-child",
+            email="rbac-child@example.com",
+            password_hash="hash",
+            full_name="Child View",
+            role="child-view",
+            child_view_child_id="child-a",
+        )
+        admin = Parent(
+            id="rbac-admin",
+            email="rbac-admin@example.com",
+            password_hash="hash",
+            full_name="Admin",
+            role="admin",
+        )
+        db_session.add_all([parent, child_view, admin])
+        db_session.commit()
+
+        assert db_session.get(Parent, "rbac-child").child_view_child_id == "child-a"
+        assert db_session.get(Parent, "rbac-admin").role == "admin"
+
     def test_all_models_imported(self):
         """All 8 models are importable from backend.app.models."""
         from backend.app.models import (

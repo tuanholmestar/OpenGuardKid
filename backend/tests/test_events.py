@@ -58,6 +58,39 @@ def _make_policy(db_session, child, version=1, is_active=True):
 class TestEventIngestion:
     """POST /events (single event)."""
 
+    def test_pending_wipe_blocks_single_and_batch_event_ingestion(
+        self, client, db_session, test_parent, test_child
+    ):
+        device = _make_device(db_session, test_child)
+        policy = _make_policy(db_session, test_child)
+        device.pending_data_wipe_at = datetime.now(timezone.utc)
+        db_session.commit()
+        ts = datetime.now(timezone.utc)
+        event_payload = {
+            "ts": ts.isoformat(),
+            "device_id": device.id,
+            "child_id": test_child.id,
+            "type": "app_start",
+            "subject": "Chrome",
+            "duration_sec": 120,
+            "policy_id": policy.id,
+        }
+
+        single = client.post(
+            "/events",
+            json=event_payload,
+            headers=_device_auth_headers("test-device-token"),
+        )
+        batch = client.post(
+            "/events/batch",
+            json={"events": [event_payload]},
+            headers=_device_auth_headers("test-device-token"),
+        )
+
+        assert single.status_code == 409
+        assert batch.status_code == 409
+        assert db_session.query(Event).filter(Event.device_id == device.id).count() == 0
+
     def test_ingest_event_success(self, client, db_session, test_parent, test_child):
         device = _make_device(db_session, test_child)
         policy = _make_policy(db_session, test_child)

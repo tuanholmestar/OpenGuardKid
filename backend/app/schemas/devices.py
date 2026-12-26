@@ -92,3 +92,9 @@ class DeviceCommandResponse(BaseModel):
     feedback_detail: str
     state: dict
 
+
+class LegalUninstallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(..., min_length=10, max_length=128)
+

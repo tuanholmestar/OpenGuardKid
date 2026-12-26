@@ -1,5 +1,6 @@
 """Reports API routes for the Dashboard."""
 
+import json
 from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from sqlalchemy import select, func, and_, case, extract, delete
 from sqlalchemy.orm import Session
@@ -11,8 +12,9 @@ from backend.app.models import Event, Child, Policy, Device, AccessRequest
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.children import get_effective_bonus_today_min
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.core.crypto import decrypt_sensitive
 from backend.app.services.retention import run_retention
-from backend.app.services.audit_log import create_audit_log
+from backend.app.services.audit_log import create_audit_log, get_audit_log_plaintext
 from backend.app.schemas.audit_log import AuditAction
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
@@ -41,6 +43,44 @@ def sanitize_csv_cell(value: Any) -> str:
     if text.startswith(_CSV_FORMULA_PREFIXES) or stripped.startswith(("=", "+", "-", "@")):
         return f"'{text}"
     return text
+
+
+def _decrypt_child_name(child: Child) -> str:
+    """Decrypt child name from AES-GCM encrypted column (Task A).
+
+    Prefers name_encrypted, falls back to plaintext for legacy un-backfilled rows.
+    """
+    from backend.app.core.crypto import decrypt_sensitive
+
+    if child.name_encrypted is not None:
+        return decrypt_sensitive(child.name_encrypted)
+    return child.name or ""
+
+
+def _decrypt_child_age(child: Child) -> int | None:
+    """Decrypt child age from AES-GCM encrypted column (Task A)."""
+    from backend.app.core.crypto import decrypt_sensitive
+
+    if child.age_encrypted is not None:
+        return int(decrypt_sensitive(child.age_encrypted))
+    return child.age
+
+
+def _parse_audit_value(v):
+    """Parse audit value JSON string/dict safely (used for decrypted values)."""
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str):
+        try:
+            parsed = json.loads(v)
+            if isinstance(parsed, str):
+                return {"value": parsed}
+            return parsed
+        except json.JSONDecodeError:
+            return {"value": v}
+    return v
 
 
 def _parse_date(value: Optional[str]) -> Optional[date]:
@@ -344,7 +384,7 @@ def child_activity(
 
     return {
         "child_id": child_id,
-        "child_name": child.name,
+        "child_name": _decrypt_child_name(child),
         "total_events": total_events,
         "events_by_type": {row[0]: row[1] for row in by_type},
         "last_event_at": last_event.isoformat() if last_event else None,
@@ -465,8 +505,8 @@ def audit_history(
                 "action": log.action,
                 "target_type": log.target_type,
                 "target_id": log.target_id,
-                "old_value": log.old_value,
-                "new_value": log.new_value,
+                "old_value": _parse_audit_value(get_audit_log_plaintext(log)[0]),
+                "new_value": _parse_audit_value(get_audit_log_plaintext(log)[1]),
                 "created_at": log.created_at.isoformat() if log.created_at else None,
             }
             for log in logs
@@ -516,6 +556,10 @@ def delete_child_data(
 
     result = db.execute(delete(Event).where(Event.child_id == child.id))
     deleted_events = int(result.rowcount or 0)
+
+    wipe_requested_at = datetime.now(timezone.utc)
+    for device in child.devices:
+        device.pending_data_wipe_at = wipe_requested_at
 
     create_audit_log(
         db,
