@@ -316,16 +316,18 @@ test('real toggle/delete unknown domain returns 404 without a policy write', asy
   assert.equal(calls('PATCH').length, 0);
 });
 
-test('default mode is mock and still mutates the mock store (seam preserves production default)', async () => {
+test('default mode is real and calls the backend (no silent mock fallback)', async () => {
   apiClient.__setUseMockForTests(null);
-  assert.equal(apiClient.isMockMode, true);
-
+  assert.equal(apiClient.isMockMode, false);
+  seed();
   const before = apiClient.__getMockCustomDomainsForTests(CHILD);
   const res = await apiClient.addCustomDomain(CHILD, DEVICE, { domain: 'youtube.com', mode: 'block' });
 
-  assert.ok(res.domain.id.startsWith('dom-'), 'mock mode must use the mock id scheme');
-  assert.equal(apiClient.__getMockCustomDomainsForTests(CHILD).length, before.length + 1);
-  assert.equal(calls('PATCH').length, 0, 'mock mode must not call the real PATCH endpoint');
+  assert.ok(res.domain, 'real mode must return the domain item');
+  assert.equal(res.domain.id, 'dom:block:youtube.com', 'real mode must use domain-based id scheme');
+  assert.equal(apiClient.__getMockCustomDomainsForTests(CHILD).length, before.length, 'real mode must not mutate the mock store');
+  const p = fetchCalls.find((c) => c.method === 'PATCH' && c.path.includes('/policies/'));
+  assert.ok(p, 'real mode must call the real PATCH policy endpoint, not fall back to mock');
 });
 
 test('real mode hydrates device online/offline, active policy version/status, and preserves childId on status poll', async () => {

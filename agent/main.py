@@ -13,6 +13,7 @@ from agent.config import (
     load_device_id,
 )
 from agent.core.activity import WindowsActivitySource
+from agent.core.classification import load_classification_dataset
 from agent.core.dns_proxy import (
     DEFAULT_UPSTREAM_DNS,
     DNSPolicyFilter,
@@ -166,8 +167,9 @@ async def run_agent(
         timeout=config.http_timeout_seconds,
         agent_version=config.agent_version,
     )
+    classification_dataset = load_classification_dataset()
     store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
-    dns_filter = DNSPolicyFilter()
+    dns_filter = DNSPolicyFilter(classification_dataset=classification_dataset)
     process_controller = ProcessController(dry_run=not enforce)
     tray_icon_ref = {"icon": None}
 
@@ -194,6 +196,14 @@ async def run_agent(
         dns_filter=dns_filter,
         notifier=notifier,
     )
+
+    # Start WebSocket urgent-command client (best-effort; heartbeat poll remains fallback).
+    async def _start_ws_client():
+        token = _load_device_token_safe()
+        if token:
+            await service._ensure_ws_client(token)
+
+    asyncio.create_task(_start_ws_client())
 
     dns_proxy: Optional[LocalDNSProxy] = None
     dns_configurator = WindowsDNSConfigurator(interface_name=dns_interface)
@@ -279,6 +289,7 @@ async def run_agent(
         if tray_app is not None:
             tray_app.stop()
         tray_icon_ref["icon"] = None
+        await service._stop_ws_client()
         if system_dns_applied or dns_configurator.has_stale_backup():
             dns_configurator.restore_from_backup()
         if dns_proxy is not None:

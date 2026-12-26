@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from agent.config import get_config_path
+from agent.core.classification import ClassificationDataset
 from agent.core.logging import get_logger
 
 logger = get_logger("dns_proxy")
@@ -255,6 +256,7 @@ class DNSPolicyFilter:
         allowed_domains: Iterable[str] = (),
         safe_search_enabled: bool = True,
         category_map: Optional[Dict[str, Tuple[str, ...]]] = None,
+        classification_dataset: Optional[ClassificationDataset] = None,
     ):
         self.blocked_categories: Set[str] = {c.strip().lower() for c in blocked_categories if c}
         self.blocked_domains: Set[str] = {
@@ -265,6 +267,19 @@ class DNSPolicyFilter:
         }
         self.safe_search_enabled = bool(safe_search_enabled)
         self.category_map = category_map if category_map is not None else CATEGORY_DOMAINS
+        self.classification_dataset = classification_dataset
+
+        # Index: category/group id -> set of bare domains.
+        # Primary source is the classification dataset (>=200 items, 6 groups)
+        # when provided; otherwise falls back to the legacy category_map.
+        self._category_domains: Dict[str, Set[str]] = {}
+        for category, domains in self.category_map.items():
+            self._category_domains.setdefault(category.strip().lower(), set()).update(
+                sanitize_domain(d) for d in domains if sanitize_domain(d)
+            )
+        if classification_dataset is not None:
+            for entry in classification_dataset.index.values():
+                self._category_domains.setdefault(entry.group, set()).add(entry.domain)
 
     def update_from_policy(
         self,
@@ -306,9 +321,9 @@ class DNSPolicyFilter:
             if domain_matches(domain, blocked):
                 return DNSDecision(action="block", domain=domain, reason="blocked_domain_rule")
 
-        # 4. Blocked web categories
+        # 4. Blocked web categories (classification dataset >=200 items, 6 groups).
         for category in self.blocked_categories:
-            for cat_domain in self.category_map.get(category, ()):
+            for cat_domain in self._category_domains.get(category, set()):
                 if domain_matches(domain, cat_domain):
                     return DNSDecision(
                         action="block",

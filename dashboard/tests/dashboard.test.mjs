@@ -1,4 +1,4 @@
-import test, { beforeEach } from 'node:test';
+import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { INITIAL_MOCK_STATE } from '../src/mocks/mockData.js';
 import {
@@ -51,6 +51,13 @@ const EXPECTED_EVENT_FIELDS = [
 
 beforeEach(() => {
   apiClient.resetMockStore();
+  // Unit tests run in explicit Mock Mode so they do not depend on a live backend.
+  apiClient.__setUseMockForTests(true);
+});
+
+afterEach(() => {
+  // Restore default Real Mode so no test silently leaves Mock Mode enabled.
+  apiClient.__setUseMockForTests(null);
 });
 
 test('INITIAL_MOCK_STATE tuân thủ ma trận 7x48, NT6 allowlist và schema F3 7 trường (NT2)', () => {
@@ -380,5 +387,18 @@ test('CSV export: chống chèn công thức bảng tính (CSV Formula Injection
   assert.ok(csv.includes('"\'@SUM(1,2)"'));
   assert.ok(csv.includes('"\'-2+3"'));
   assert.ok(csv.includes('"\'\t=evil()"'));
+});
+
+test('Real Mode không tự fallback sang Mock dữ liệu giả khi backend không có (BUG-A)', async () => {
+  // Không bật Mock Mode (mockOverride = null, USE_MOCK = false) và không có backend chạy.
+  apiClient.__setUseMockForTests(false);
+  try {
+    await assert.rejects(
+      () => apiClient.getSession(),
+      (err) => err instanceof ApiError && err.status === 0
+    );
+  } finally {
+    apiClient.__setUseMockForTests(true);
+  }
 });
 
