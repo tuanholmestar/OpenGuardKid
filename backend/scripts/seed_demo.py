@@ -145,6 +145,62 @@ def upsert_env_file(env_path: Path, updates: Dict[str, str]) -> None:
     env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
 
+def verify_aes_gcm_key_b64(key_b64: str) -> bool:
+    """Return True if key_b64 is a valid URL-safe base64-encoded 16/24/32-byte AES-GCM key."""
+    raw = (key_b64 or "").strip()
+    if not raw:
+        return False
+    try:
+        key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    except Exception:
+        return False
+    return len(key) in (16, 24, 32)
+
+
+def generate_aes_gcm_key_b64() -> str:
+    """Generate a cryptographically secure 32-byte URL-safe base64 AES-GCM key."""
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
+def ensure_demo_aes_gcm_key(
+    *,
+    env_path: Path = DEFAULT_ENV_PATH,
+    write_env: bool = True,
+) -> Dict[str, Any]:
+    """Ensure a valid OGK_AES_GCM_KEY exists in process env / gitignored `backend/.env`.
+
+    Reuses an existing valid key from process env or `env_path` without overwriting.
+    NEVER prints the secret key value to stdout.
+    """
+    file_env = parse_env_file(env_path)
+    env_val = os.getenv("OGK_AES_GCM_KEY", "").strip()
+    file_val = file_env.get("OGK_AES_GCM_KEY", "").strip()
+
+    key_b64 = ""
+    if verify_aes_gcm_key_b64(env_val):
+        key_b64 = env_val
+    elif verify_aes_gcm_key_b64(file_val):
+        key_b64 = file_val
+
+    generated_new = False
+    if not key_b64:
+        key_b64 = generate_aes_gcm_key_b64()
+        generated_new = True
+
+    os.environ["OGK_AES_GCM_KEY"] = key_b64
+
+    persisted_to: Optional[Path] = None
+    if write_env:
+        if not verify_aes_gcm_key_b64(file_val):
+            upsert_env_file(env_path, {"OGK_AES_GCM_KEY": key_b64})
+        persisted_to = env_path
+
+    return {
+        "generated_new": generated_new,
+        "env_file": str(persisted_to) if persisted_to else None,
+    }
+
+
 def ensure_demo_ed25519_keys(
     *,
     env_path: Path = DEFAULT_ENV_PATH,
@@ -268,9 +324,9 @@ def check_alembic_stamp_needed(database_url: Optional[str] = None) -> str:
     """Inspect DB and return an Alembic revision to stamp if tables exist without alembic_version.
 
     Returns:
-        "" if normal `alembic upgrade head` can run directly, or a revision string
-        ("head" or "e5f6a7b8c9d0") when an existing `create_all` database lacks
-        an `alembic_version` entry.
+        "" if normal `alembic upgrade head` can run directly, or the exact Alembic revision
+        matching the existing schema columns (up to "head") when an existing `create_all`
+        database lacks an `alembic_version` entry.
     """
     resolved_db_url = (
         (database_url or os.getenv("DATABASE_URL", "")).strip()
@@ -289,8 +345,43 @@ def check_alembic_stamp_needed(database_url: Optional[str] = None) -> str:
                 has_ver = count > 0
         if has_ver:
             return ""
+
         pol_cols = {c["name"] for c in insp.get_columns("policies")} if "policies" in tables else set()
-        return "head" if "blocked_domains_json" in pol_cols else "e5f6a7b8c9d0"
+        dev_cols = {c["name"] for c in insp.get_columns("devices")} if "devices" in tables else set()
+        parent_cols = {c["name"] for c in insp.get_columns("parents")} if "parents" in tables else set()
+        child_cols = {c["name"] for c in insp.get_columns("children")} if "children" in tables else set()
+        audit_cols = {c["name"] for c in insp.get_columns("audit_logs")} if "audit_logs" in tables else set()
+        event_cols = {c["name"] for c in insp.get_columns("events")} if "events" in tables else set()
+
+        has_sessions = "sessions" in tables
+        has_device_active = "is_active" in dev_cols
+        has_event_idemp = "idempotency_key" in event_cols
+        has_commands = "commands" in tables
+        has_policy_domains = {"blocked_domains_json", "allowed_domains_json"}.issubset(pol_cols)
+        has_device_refresh = {"access_token_expires_at", "refresh_token_hash"}.issubset(dev_cols)
+        has_rbac_scope = "child_view_child_id" in parent_cols
+        has_aes_gcm = (
+            {"name_encrypted", "age_encrypted"}.issubset(child_cols)
+            and {"old_value_encrypted", "new_value_encrypted"}.issubset(audit_cols)
+        )
+
+        if not has_sessions:
+            return "cc9bccfd30da"
+        if not has_device_active:
+            return "a1b2c3d4e5f6"
+        if not has_event_idemp:
+            return "b4f1a2c3d4e5"
+        if not has_commands:
+            return "c6d7e8f9a0b1"
+        if not has_policy_domains:
+            return "e5f6a7b8c9d0"
+        if not has_device_refresh:
+            return "f7g8h9i0j1k2"
+        if not has_rbac_scope:
+            return "g1h2i3j4k5l6"
+        if not has_aes_gcm:
+            return "h2i3j4k5l6m7"
+        return "head"
     finally:
         eng.dispose()
 
@@ -532,9 +623,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         write_env=not args.no_write_env,
         rotate_keys=args.rotate_keys,
     )
+    aes_info = ensure_demo_aes_gcm_key(
+        env_path=Path(args.env_file),
+        write_env=not args.no_write_env,
+    )
 
     print("=== OpenGuard Kids — Ed25519 Policy Signing Keys ===")
     print(f"Key status       : {'GENERATED NEW' if key_info['generated_new'] else 'REUSED EXISTING'}")
+    print(f"AES-GCM key      : {'GENERATED NEW' if aes_info['generated_new'] else 'REUSED EXISTING'} (value redacted)")
     print(f"Signing Key ID   : {key_info['key_id']}")
     if key_info["env_file"]:
         print(f"Saved locally to : {key_info['env_file']} (gitignored — NEVER commit!)")

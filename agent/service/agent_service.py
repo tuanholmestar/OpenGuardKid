@@ -2,6 +2,7 @@
 evaluation, process enforcement, DNS policy sync, SQLite offline cache/outbox,
 and Backend heartbeat + policy + event + command sync."""
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -458,6 +459,9 @@ class AgentService:
         self._sync_pending_events(now)
         return sample
 
+    def _current_token(self) -> Optional[str]:
+        return self.device_token_provider() if self.device_token_provider else None
+
     async def sync_with_backend(
         self,
         now: Optional[datetime] = None,
@@ -477,7 +481,7 @@ class AgentService:
         ):
             return None
 
-        device_token = self.device_token_provider()
+        device_token = self._current_token()
         if not device_token:
             logger.debug("Skipping backend sync: agent is not paired (no device token)")
             return None
@@ -546,9 +550,10 @@ class AgentService:
             except (TypeError, ValueError):
                 logger.error("Invalid pending data-wipe timestamp; clearing request")
                 completed_at = now
+            wipe_token = self._current_token() or device_token
             hb_result = await send_heartbeat(
                 self.http_client,
-                device_token,
+                wipe_token,
                 policy_version=current_version,
                 used_today_min=0,
                 is_locked=is_locked,
@@ -566,10 +571,12 @@ class AgentService:
                     self._clock.anchor_server_time(hb_result.server_time)
                 self.backend_online = True
 
-        await self._sync_access_request_statuses(now, device_token)
+        status_token = self._current_token() or device_token
+        await self._sync_access_request_statuses(now, status_token)
 
         if hb_result.commands:
-            await self._process_backend_commands(hb_result.commands, now, local_date, device_token)
+            cmd_token = self._current_token() or device_token
+            await self._process_backend_commands(hb_result.commands, now, local_date, cmd_token)
 
         needs_policy = (
             hb_result.policy_updated
@@ -577,9 +584,9 @@ class AgentService:
             or (hb_result.policy_version > 0 and hb_result.policy_version != current_version)
         )
         if needs_policy:
-            await self.sync_policy_from_backend(now, device_token=device_token)
+            await self.sync_policy_from_backend(now, device_token=self._current_token())
 
-        await self.upload_events_to_backend(now, device_token=device_token)
+        await self.upload_events_to_backend(now, device_token=self._current_token())
         return hb_result
 
     async def _process_backend_commands(
@@ -623,7 +630,8 @@ class AgentService:
                 )
 
             if cmd_id:
-                await acknowledge_command(self.http_client, device_token, cmd_id)
+                ack_token = self._current_token() or device_token
+                await acknowledge_command(self.http_client, ack_token, cmd_id)
 
     async def upload_events_to_backend(
         self,
@@ -793,7 +801,12 @@ class AgentService:
     @property
     def ws_url(self) -> str:
         """Resolve the WebSocket URL from the backend base URL."""
-        base = (self.backend_url or "http://localhost:8000").strip()
+        raw_base = (
+            (self.config.backend_base_url if self.config and self.config.backend_base_url else "")
+            or self.backend_url
+            or "http://localhost:8000"
+        )
+        base = raw_base.strip().rstrip("/")
         if base.startswith("http://"):
             return "ws://" + base[len("http://"):]
         if base.startswith("https://"):
@@ -818,6 +831,9 @@ class AgentService:
                 ws_url=self.ws_url,
                 device_token=device_token,
                 on_command=self._handle_urgent_command,
+                tls_pins_sha256=(self.config.tls_pins_sha256 if self.config else None),
+                env=(self.config.env if self.config else ENV_PRODUCTION),
+                token_provider=self.device_token_provider,
             )
         if not self.ws_client.is_connected:
             await self.ws_client.connect()

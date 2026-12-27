@@ -64,8 +64,8 @@ async def run_pairing(config: AgentConfig) -> int:
         tls_pins_sha256=config.tls_pins_sha256,
         env=config.env,
     )
-    async def _refresh_device_callback() -> Optional[str]:
-        result = await refresh_device_tokens(http_client)
+    async def _refresh_device_callback(failed_token: Optional[str] = None) -> Optional[str]:
+        result = await refresh_device_tokens(http_client, stale_access_token=failed_token)
         return result.device_token if result.success else None
     http_client.set_refresh_callback(_refresh_device_callback)
 
@@ -187,8 +187,8 @@ async def run_agent(
         tls_pins_sha256=config.tls_pins_sha256,
         env=config.env,
     )
-    async def _refresh_device_callback_runtime() -> Optional[str]:
-        result = await refresh_device_tokens(http_client)
+    async def _refresh_device_callback_runtime(failed_token: Optional[str] = None) -> Optional[str]:
+        result = await refresh_device_tokens(http_client, stale_access_token=failed_token)
         return result.device_token if result.success else None
     http_client.set_refresh_callback(_refresh_device_callback_runtime)
     classification_dataset = load_classification_dataset()
