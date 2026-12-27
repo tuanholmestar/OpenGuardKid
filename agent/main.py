@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import os
 import sys
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from agent.config import (
     AgentConfig,
@@ -151,13 +151,24 @@ async def run_agent(
     dns_interface: str = "Ethernet",
     enable_tray: bool = False,
     stop_event: Optional[asyncio.Event] = None,
+    status_callback: Optional[Callable[[Any], None]] = None,
+    log_callback: Optional[Callable[[str], None]] = None,
+    request_handler_callback: Optional[Callable[[Optional[Callable[[str, str, str], None]]], None]] = None,
 ) -> int:
     """Run the TV1 Windows Agent monitoring, enforcement, DNS proxy, tray UI, and backend sync loop."""
+    def _emit_log(msg: str) -> None:
+        if log_callback is not None:
+            try:
+                log_callback(msg)
+            except Exception:
+                pass
+
     try:
         config.validate_for_operation()
     except ValueError as error:
         logger.error("Startup configuration error: %s", error)
         print(f"\n[Agent] Startup error: {error}")
+        _emit_log(f"Lỗi cấu hình khởi động: {error}")
         return 2
 
     resolved_poll = _resolve_poll_seconds(poll_seconds)
@@ -249,6 +260,9 @@ async def run_agent(
             loop,
         )
 
+    if request_handler_callback is not None:
+        request_handler_callback(_schedule_access_request)
+
     try:
         if enable_dns_proxy and not once:
             raw_upstream = dns_upstream or os.getenv("OGK_DNS_UPSTREAM", DEFAULT_UPSTREAM_DNS)
@@ -261,13 +275,17 @@ async def run_agent(
             )
             bound_port = await dns_proxy.start()
             service.dns_proxy_active = True
-            print(f"[DNS Proxy] Listening on 127.0.0.1:{bound_port} (upstream={safe_upstream})")
+            dns_msg = f"[DNS Proxy] Listening on 127.0.0.1:{bound_port} (upstream={safe_upstream})"
+            print(dns_msg)
+            _emit_log(dns_msg)
             if configure_system_dns:
                 system_dns_applied = dns_configurator.enable_local_dns("127.0.0.1")
                 if system_dns_applied:
-                    print(f"[DNS Proxy] Pointed adapter '{dns_interface}' to 127.0.0.1 (backup saved)")
+                    sys_msg = f"[DNS Proxy] Pointed adapter '{dns_interface}' to 127.0.0.1 (backup saved)"
                 else:
-                    print(f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1")
+                    sys_msg = f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1"
+                print(sys_msg)
+                _emit_log(sys_msg)
 
         if enable_tray and not once:
             tray_app = AgentTrayApp(
@@ -282,15 +300,24 @@ async def run_agent(
 
         if once:
             sample = await service.run_cycle(force_sync=True)
+            if status_callback is not None:
+                status_callback(service.get_status_snapshot())
             logger.info("Completed single agent cycle (state=%s, app=%s)", sample.state, sample.app_name)
             return 0
 
-        print(
-            f"\n[Agent] Monitoring started (poll={resolved_poll}s, enforce={enforce}, "
-            f"dns_proxy={service.dns_proxy_active}, db={resolved_db})"
+        start_msg = (
+            f"[Agent] Monitoring started (poll={resolved_poll}s, enforce={enforce}, "
+            f"dns_proxy={service.dns_proxy_active})"
         )
+        print(f"\n{start_msg} db={resolved_db}")
+        _emit_log(start_msg)
         while stop_event is None or not stop_event.is_set():
             await service.run_cycle()
+            if status_callback is not None:
+                try:
+                    status_callback(service.get_status_snapshot())
+                except Exception:
+                    pass
             if stop_event is not None:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=resolved_poll)
@@ -300,6 +327,8 @@ async def run_agent(
                 await asyncio.sleep(resolved_poll)
         return 0
     finally:
+        if request_handler_callback is not None:
+            request_handler_callback(None)
         if tray_app is not None:
             tray_app.stop()
         tray_icon_ref["icon"] = None
@@ -435,6 +464,11 @@ Examples:
         help="Enable Windows System Tray UI icon and notifications",
     )
     parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch desktop companion GUI matching the web dashboard theme",
+    )
+    parser.add_argument(
         "--install-service",
         action="store_true",
         help="Install Windows auto-start background service/task",
@@ -476,6 +510,12 @@ async def main() -> int:
         ok, msg = uninstall_background_service()
         print(msg)
         return 0 if ok else 1
+
+    # Desktop companion GUI
+    if args.gui:
+        from agent.tray.gui_app import run_gui
+
+        return run_gui(config)
 
     # Default to status if no action specified
     if not (args.pair or args.status or args.clear or args.run or args.once):
