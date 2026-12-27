@@ -13,6 +13,7 @@ from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.children import get_effective_bonus_today_min
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
 from backend.app.core.crypto import decrypt_sensitive
+from backend.app.services.event_subject_crypto import decrypt_subject
 from backend.app.services.retention import run_retention
 from backend.app.services.audit_log import create_audit_log, get_audit_log_plaintext
 from backend.app.schemas.audit_log import AuditAction
@@ -186,6 +187,93 @@ def usage_weekly(
     }
 
 
+def _decrypt_subject_or_none(event) -> Optional[str]:
+    if event.subject_encrypted:
+        try:
+            return decrypt_subject(event.subject_encrypted)
+        except Exception:
+            return None
+    # Legacy row with plaintext subject retained (NULL blind index, pending backfill).
+    return event.subject
+
+
+def _top_subject_groups(
+    db: Session,
+    child_id: str,
+    types: List[str],
+    d_start: Optional[date],
+    d_end: Optional[date],
+    order_by_duration: bool,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Aggregate subjects by blind index (never by plaintext subject).
+
+    Encrypted rows group by their deterministic HMAC blind index. Rows with a
+    NULL blind index (legacy/unindexed) are kept as SEPARATE single-row groups so
+    they can never merge unrelated subjects into one bucket.
+    """
+    date_filters = []
+    if d_start:
+        date_filters.append(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
+    if d_end:
+        date_filters.append(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
+
+    enc_where = [Event.child_id == child_id, Event.type.in_(types), Event.subject_blind_index.isnot(None), *date_filters]
+    if order_by_duration:
+        agg = (
+            select(
+                Event.subject_blind_index.label("idx"),
+                func.sum(Event.duration_sec).label("val"),
+                func.count(Event.id).label("cnt"),
+            )
+            .where(*enc_where)
+            .group_by(Event.subject_blind_index)
+            .order_by(func.sum(Event.duration_sec).desc())
+            .limit(limit)
+        )
+    else:
+        agg = (
+            select(
+                Event.subject_blind_index.label("idx"),
+                func.sum(Event.duration_sec).label("val"),
+                func.count(Event.id).label("cnt"),
+            )
+            .where(*enc_where)
+            .group_by(Event.subject_blind_index)
+            .order_by(func.count(Event.id).desc())
+            .limit(limit)
+        )
+    rows = db.execute(agg).all()
+    idxs = [r.idx for r in rows]
+
+    labels: Dict[str, str] = {}
+    if idxs:
+        for idx, enc in db.execute(
+            select(Event.subject_blind_index, Event.subject_encrypted).where(Event.subject_blind_index.in_(idxs))
+        ).all():
+            if idx in idxs and idx not in labels and enc:
+                labels[idx] = decrypt_subject(enc)
+
+    groups: List[Dict[str, Any]] = []
+    for r in rows:
+        groups.append({"label": labels.get(r.idx, "(unavailable)"), "val": r.val or 0, "count": r.cnt})
+
+    # NULL blind-index rows: each its own group (no merging of unrelated subjects).
+    null_where = [Event.child_id == child_id, Event.type.in_(types), Event.subject_blind_index.is_(None), *date_filters]
+    null_rows = db.execute(
+        select(Event.id, Event.subject, Event.subject_encrypted, Event.duration_sec).where(*null_where)
+    ).all()
+    for r in null_rows:
+        label = _decrypt_subject_or_none(r) or "(unavailable)"
+        groups.append({"label": label, "val": r.duration_sec or 0, "count": 1})
+
+    if order_by_duration:
+        groups.sort(key=lambda g: g["val"], reverse=True)
+    else:
+        groups.sort(key=lambda g: g["count"], reverse=True)
+    return groups[:limit]
+
+
 @router.get(
     "/top-apps",
     summary="Top 10 applications by usage duration",
@@ -206,25 +294,12 @@ def top_apps(
     d_start = _parse_date(start_date)
     d_end = _parse_date(end_date)
 
-    query = select(
-        Event.subject.label("app"),
-        func.sum(Event.duration_sec).label("duration_sec"),
-        func.count(Event.id).label("count"),
-    ).where(Event.child_id == child_id, Event.type == "app_start")
-
-    if d_start:
-        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
-    if d_end:
-        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
-
-    query = query.group_by(Event.subject).order_by(func.sum(Event.duration_sec).desc()).limit(10)
-
-    rows = db.execute(query).all()
+    groups = _top_subject_groups(db, child_id, ["app_start"], d_start, d_end, order_by_duration=True, limit=10)
     return {
         "child_id": child_id,
         "top_apps": [
-            {"app": row.app, "duration_min": round((row.duration_sec or 0) / 60, 2), "count": row.count}
-            for row in rows
+            {"app": g["label"], "duration_min": round((g["val"] or 0) / 60, 2), "count": g["count"]}
+            for g in groups
         ],
     }
 
@@ -249,24 +324,12 @@ def top_domains(
     d_start = _parse_date(start_date)
     d_end = _parse_date(end_date)
 
-    query = select(
-        Event.subject.label("domain"),
-        func.count(Event.id).label("count"),
-    ).where(Event.child_id == child_id, Event.type.in_(["domain_query", "blocked_domain"]))
-
-    if d_start:
-        query = query.where(Event.ts >= datetime(d_start.year, d_start.month, d_start.day, tzinfo=timezone.utc))
-    if d_end:
-        query = query.where(Event.ts < datetime(d_end.year, d_end.month, d_end.day, tzinfo=timezone.utc) + timedelta(days=1))
-
-    query = query.group_by(Event.subject).order_by(func.count(Event.id).desc()).limit(10)
-
-    rows = db.execute(query).all()
+    groups = _top_subject_groups(db, child_id, ["domain_query", "blocked_domain"], d_start, d_end, order_by_duration=False, limit=10)
     return {
         "child_id": child_id,
         "top_domains": [
-            {"domain": row.domain, "count": row.count}
-            for row in rows
+            {"domain": g["label"], "count": g["count"]}
+            for g in groups
         ],
     }
 

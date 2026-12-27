@@ -169,7 +169,13 @@ class TestEventToReport:
 
         stored = db_session.query(Event).filter(Event.device_id == device.id).all()
         assert len(stored) == 1
-        assert stored[0].subject == "example.com"
+        # Subject is encrypted at rest; plaintext is not stored, but the authorized
+        # API response exposes the decrypted value.
+        from backend.app.models.event import decrypted_subject
+        assert stored[0].subject is None
+        assert stored[0].subject_encrypted is not None
+        assert decrypted_subject(stored[0]) == "example.com"
+        assert response.json()["subject"] == "example.com"
 
     def test_event_endpoint_requires_device_auth(self, client):
         response = client.post(
@@ -571,7 +577,10 @@ class TestOwnershipDeleteRetention:
 
         run_retention(db_session)
 
+        # Events are encrypted at rest; verify retention via blind indexes, not the
+        # plaintext subject column (which is NULL for encrypted rows).
+        from backend.app.services.event_subject_crypto import subject_blind_index
         remaining = db_session.query(Event).all()
-        subjects = {e.subject for e in remaining}
-        assert "RecentApp" in subjects
-        assert "OldApp" not in subjects
+        remaining_blind = {e.subject_blind_index for e in remaining}
+        assert subject_blind_index("RecentApp") in remaining_blind
+        assert subject_blind_index("OldApp") not in remaining_blind

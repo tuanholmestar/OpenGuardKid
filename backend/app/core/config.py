@@ -176,6 +176,15 @@ MAX_FAILED_ATTEMPTS = 5
 
 LOCKOUT_DURATION_SECONDS = 15 * 60  # 15 minutes
 
+# IP-based login rate limiting
+LOGIN_RATE_LIMIT_MAX_ATTEMPTS = int(os.getenv("LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "20"))
+LOGIN_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("LOGIN_RATE_LIMIT_WINDOW_SECONDS", "900"))
+
+IP_HASH_SECRET_ENV = os.getenv("IP_HASH_SECRET")
+IP_HASH_SECRET = IP_HASH_SECRET_ENV or "dev-ip-hash-secret-change-in-production"
+
+TRUSTED_PROXY_CIDRS = [c.strip() for c in os.getenv("TRUSTED_PROXY_CIDRS", "").split(",") if c.strip()]
+
 
 
 
@@ -271,14 +280,6 @@ def _validate_allowed_origins() -> None:
 
 
             raise ValueError(f"Invalid ALLOWED_ORIGINS entry: '{origin}' (scheme must be http or https)")
-
-
-
-
-
-
-
-_validate_allowed_origins()
 
 
 
@@ -766,6 +767,21 @@ def _load_and_verify_ed25519_keys() -> None:
 
 
 
+def _validate_ip_hash_secret() -> None:
+    """Validate IP_HASH_SECRET configuration."""
+    if not IS_PRODUCTION:
+        return
+    if not IP_HASH_SECRET_ENV:
+        raise RuntimeError("IP_HASH_SECRET must be set in production environment")
+    if IP_HASH_SECRET_ENV == "dev-ip-hash-secret-change-in-production":
+        raise RuntimeError("IP_HASH_SECRET must not use the development placeholder")
+    if len(IP_HASH_SECRET_ENV) < 32:
+        raise RuntimeError("IP_HASH_SECRET must be at least 32 characters")
+    weak = {"dev-ip-hash-secret-change-in-production", "changeme", "secret"}
+    if IP_HASH_SECRET_ENV.lower() in weak:
+        raise RuntimeError("IP_HASH_SECRET must not be a weak or placeholder value")
+
+
 # Run startup validation
 
 
@@ -774,4 +790,6 @@ _validate_allowed_origins()
 
 
 
+
+_validate_ip_hash_secret()
 _validate_policy_signing_keys()

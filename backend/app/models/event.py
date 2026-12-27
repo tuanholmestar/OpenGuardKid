@@ -6,11 +6,25 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, text
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
+from backend.app.core.crypto import decrypt_sensitive
 from backend.app.core.database import Base
 from backend.app.models.types import UTCDateTime, utc_now
+from backend.app.services.event_subject_crypto import (
+    decrypt_subject,
+    encrypt_subject,
+    subject_blind_index,
+)
 
 if TYPE_CHECKING:
     from backend.app.models.child import Child
@@ -46,11 +60,15 @@ class Event(Base):
     __table_args__ = (
         CheckConstraint(f"type IN ({_EVENT_TYPES_SQL})", name="ck_events_type_valid"),
         CheckConstraint("duration_sec >= 0", name="ck_events_duration_nonneg"),
-        CheckConstraint("length(trim(subject)) > 0", name="ck_events_subject_nonempty"),
+        CheckConstraint(
+            "(subject IS NULL OR length(trim(subject)) > 0)",
+            name="ck_events_subject_nonempty",
+        ),
         Index("ix_events_child_ts", "child_id", "ts"),
         Index("ix_events_device_ts", "device_id", "ts"),
         Index("ix_events_policy_id", "policy_id"),
         Index("ix_events_type", "type"),
+        Index("ix_events_subject_blind_index", "subject_blind_index"),
         # Device-scoped partial uniqueness for idempotency keys. Only rows
         # with a non-null idempotency_key participate; events without a key
         # are never considered duplicates of one another. The composite
@@ -76,7 +94,13 @@ class Event(Base):
         String(64), ForeignKey("children.id", ondelete="CASCADE"), nullable=False
     )
     type: Mapped[str] = mapped_column(String(32), nullable=False)
-    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=True)
+    # At-rest ciphertext + deterministic blind index for the subject. For new
+    # events ``subject`` is NULL and these two columns hold the encrypted value
+    # and its HMAC blind index. Legacy rows may still carry plaintext ``subject``
+    # with NULL encrypted columns until the backfill/removal runs.
+    subject_encrypted: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    subject_blind_index: Mapped[str | None] = mapped_column(String(64), nullable=True)
     duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     policy_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("policies.id", ondelete="RESTRICT"), nullable=False
@@ -96,7 +120,7 @@ class Event(Base):
         return value
 
     @validates("subject")
-    def validate_subject_privacy(self, _key: str, value: str) -> str:
+    def validate_subject_privacy(self, _key: str, value: str) -> None:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Event subject must not be empty.")
@@ -104,4 +128,24 @@ class Event(Base):
             raise ValueError(
                 "Event subject must only contain an app name or bare domain, not a full URL."
             )
-        return cleaned
+        # Never persist the plaintext subject. Store ciphertext + blind index and
+        # leave the plaintext column NULL. Fails closed if the encryption/blind
+        # index keys are missing (no plaintext fallback).
+        self.subject_encrypted = encrypt_subject(cleaned)
+        self.subject_blind_index = subject_blind_index(cleaned)
+        return None
+
+
+def decrypted_subject(event: "Event") -> str:
+    """Return the plaintext subject for an authorized response.
+
+    New events are stored encrypted; decrypt ``subject_encrypted``. Legacy rows
+    that still carry a plaintext ``subject`` (NULL encrypted columns, pending
+    backfill/removal) fall back to that value explicitly rather than merging
+    them with anything else.
+    """
+    if event.subject_encrypted:
+        return decrypt_subject(event.subject_encrypted)
+    if event.subject:
+        return event.subject
+    raise ValueError("Event subject is neither encrypted nor available")

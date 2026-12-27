@@ -401,7 +401,14 @@ class AgentTrayApp:
         return newly
 
     def start(self) -> bool:
-        """Start the Windows System Tray icon in a background daemon thread."""
+        """Start the tray icon, failing closed (and stopping the agent) if the
+        mandatory visible indicator cannot be displayed.
+
+        Returns True only when the icon is running. On any failure (missing
+        dependencies, icon creation, thread startup, or a runtime error in the
+        icon thread) the agent's ``on_quit`` callback is invoked so the caller
+        stops instead of silently falling back to hidden/background monitoring.
+        """
         if not HAS_PYSTRAY:
             logger.warning(
                 "pystray/Pillow not installed; the Agent cannot display the mandatory tray icon"
@@ -410,25 +417,54 @@ class AgentTrayApp:
                 self.on_quit()
             return False
 
-        snapshot = self.status_provider()
-        menu = pystray.Menu(
-            pystray.MenuItem(
-                lambda _item: self.status_provider().format_tooltip(),
-                self._show_status_dialog,
-                default=True,
-            ),
-            pystray.MenuItem("Xin thêm 15 phút", self._handle_extra_time),
-            pystray.MenuItem("Báo chặn nhầm", self._handle_false_positive),
-            pystray.MenuItem("Ứng dụng này ghi nhận gì?", self._show_privacy_dialog),
-        )
-        self._icon = pystray.Icon(
-            "OpenGuardKidsAgent",
-            _create_shield_icon_image(),
-            snapshot.format_tooltip(),
-            menu,
-        )
-        self._thread = threading.Thread(target=self._icon.run, daemon=True)
-        self._thread.start()
+        try:
+            snapshot = self.status_provider()
+            menu = pystray.Menu(
+                pystray.MenuItem(
+                    lambda _item: self.status_provider().format_tooltip(),
+                    self._show_status_dialog,
+                    default=True,
+                ),
+                pystray.MenuItem("Xin thêm 15 phút", self._handle_extra_time),
+                pystray.MenuItem("Báo chặn nhầm", self._handle_false_positive),
+                pystray.MenuItem("Ứng dụng này ghi nhận gì?", self._show_privacy_dialog),
+            )
+            self._icon = pystray.Icon(
+                "OpenGuardKidsAgent",
+                _create_shield_icon_image(),
+                snapshot.format_tooltip(),
+                menu,
+            )
+        except Exception as error:
+            logger.error("Failed to create tray icon: %s", error)
+            self._icon = None
+            if self.on_quit:
+                self.on_quit()
+            return False
+
+        def _run() -> None:
+            try:
+                self._icon.run()
+            except Exception as error:
+                logger.error("Tray runtime error: %s", error)
+                if self.on_quit:
+                    self.on_quit()
+
+        try:
+            self._thread = threading.Thread(target=_run, daemon=True)
+            self._thread.start()
+        except Exception as error:
+            logger.error("Failed to start tray thread: %s", error)
+            try:
+                self._icon.stop()
+            except Exception:
+                pass
+            self._icon = None
+            self._thread = None
+            if self.on_quit:
+                self.on_quit()
+            return False
+
         self.dispatcher.notify(
             "OpenGuard Kids — Agent đã khởi động",
             "Ứng dụng hỗ trợ đang chạy. Con có thể xem thời gian và yêu cầu thay đổi từ Bố/Mẹ.",
@@ -437,12 +473,18 @@ class AgentTrayApp:
         return True
 
     def stop(self) -> None:
+        """Stop the tray icon/thread. Idempotent and safe to call multiple times."""
         if self._icon is not None:
             try:
                 self._icon.stop()
             except Exception:
                 pass
             self._icon = None
+        self._thread = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._icon is not None and self._thread is not None and self._thread.is_alive()
 
     def _show_status_dialog(self, _icon=None, _item=None) -> None:
         summary = self.status_provider().format_summary()

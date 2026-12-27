@@ -210,11 +210,22 @@ def register(
     dependencies=[Depends(require_csrf_or_origin)],
 )
 def login(
+    request: Request,
     response: Response,
     data: AuthLoginRequest,
     db: Session = Depends(get_db),
 ) -> AuthResponse:
     """Login with email and password."""
+    from backend.app.core.client_ip import resolve_client_ip
+    from backend.app.core.config import TRUSTED_PROXY_CIDRS, TRUSTED_PROXY_COUNT
+    from backend.app.services.login_rate_limit import check_and_increment
+
+    client_ip = resolve_client_ip(request, TRUSTED_PROXY_CIDRS, TRUSTED_PROXY_COUNT)
+    allowed, retry_after = check_and_increment(db, client_ip)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many login attempts", headers={"Retry-After": str(retry_after)})
+    db.commit()
+
     auth_service = AuthService(db)
 
     try:

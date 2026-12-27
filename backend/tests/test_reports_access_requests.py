@@ -404,8 +404,14 @@ class TestRetention:
         data = response.json()
         assert data["deleted_events"] >= 1
 
-        old_still = db_session.query(Event).filter(Event.subject == "OldApp").first()
-        new_still = db_session.query(Event).filter(Event.subject == "NewApp").first()
+        # New events are stored encrypted; verify retention via the blind index,
+        # not the plaintext subject column (which is NULL for encrypted rows).
+        from backend.app.services.event_subject_crypto import subject_blind_index
+
+        old_blind = subject_blind_index("OldApp")
+        new_blind = subject_blind_index("NewApp")
+        old_still = db_session.query(Event).filter(Event.subject_blind_index == old_blind).first()
+        new_still = db_session.query(Event).filter(Event.subject_blind_index == new_blind).first()
         assert old_still is None
         assert new_still is not None
 

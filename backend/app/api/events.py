@@ -11,6 +11,8 @@ import hashlib
 
 from backend.app.core.database import get_db
 from backend.app.models import Device, Event, Child, Policy
+from backend.app.models.event import decrypted_subject
+from backend.app.services.event_subject_crypto import subject_blind_index
 from backend.app.schemas.events import (
     EventCreateRequest,
     EventBatchRequest,
@@ -39,10 +41,22 @@ def _event_to_response(event: Event) -> EventResponse:
         device_id=event.device_id,
         child_id=event.child_id,
         type=event.type,
-        subject=event.subject,
+        subject=decrypted_subject(event),
         duration_sec=event.duration_sec,
         policy_id=event.policy_id,
     )
+
+
+def _subjects_match(existing: Event, subject: str) -> bool:
+    """Compare a stored event's subject to an incoming plaintext subject.
+
+    Uses the blind index when present; falls back to the plaintext column for
+    legacy rows that have not been backfilled (NULL blind index).
+    """
+    cleaned = subject.strip()
+    if existing.subject_blind_index:
+        return existing.subject_blind_index == subject_blind_index(cleaned)
+    return existing.subject == cleaned
 
 
 def _content_hash(
@@ -80,7 +94,7 @@ def _event_payloads_equal(existing: Event, data: EventCreateRequest, event_ts: d
         existing.device_id == data.device_id
         and existing.child_id == data.child_id
         and existing.type == data.type
-        and existing.subject == data.subject.strip()
+        and _subjects_match(existing, data.subject)
         and existing.duration_sec == data.duration_sec
         and existing.policy_id == data.policy_id
         and existing.ts == event_ts
@@ -155,18 +169,23 @@ def ingest_event(
                 detail="Idempotency key already used with a different payload",
             )
 
-    # Fallback duplicate detection by content hash (no idempotency key).
-    content_hash = _content_hash(
-        data.device_id, data.child_id, data.type, data.subject,
-        event_ts, data.duration_sec, data.policy_id,
-    )
+    # Fallback duplicate detection by content (no idempotency key).
+    # Match on the blind index for encrypted events, or plaintext subject for
+    # legacy rows with a NULL blind index. Never compare plaintext on write.
+    incoming_idx = subject_blind_index(data.subject.strip())
     existing = db.execute(
         select(Event).where(
             and_(
                 Event.device_id == data.device_id,
                 Event.child_id == data.child_id,
                 Event.type == data.type,
-                Event.subject == data.subject,
+                or_(
+                    Event.subject_blind_index == incoming_idx,
+                    and_(
+                        Event.subject_blind_index.is_(None),
+                        Event.subject == data.subject.strip(),
+                    ),
+                ),
                 Event.duration_sec == data.duration_sec,
                 Event.policy_id == data.policy_id,
                 Event.ts == event_ts,
@@ -222,7 +241,9 @@ def ingest_event(
         target_type="event",
         target_id=str(event.id),
         child_id=data.child_id,
-        new_value={"event_id": event.id, "type": event.type, "subject": event.subject},
+        # Do not persist the plaintext subject in the audit log; store only the
+        # deterministic blind index (no plaintext exposure).
+        new_value={"event_id": event.id, "type": event.type, "subject_blind_index": event.subject_blind_index},
     )
     db.commit()
 
@@ -276,13 +297,20 @@ def ingest_events_batch(
         if not policy or policy.child_id != device.child_id:
             raise HTTPException(status_code=422, detail="policy_id does not belong to this child")
 
+        incoming_idx = subject_blind_index(event_data.subject.strip())
         existing = db.execute(
             select(Event).where(
                 and_(
                     Event.device_id == event_data.device_id,
                     Event.child_id == event_data.child_id,
                     Event.type == event_data.type,
-                    Event.subject == event_data.subject,
+                    or_(
+                        Event.subject_blind_index == incoming_idx,
+                        and_(
+                            Event.subject_blind_index.is_(None),
+                            Event.subject == event_data.subject.strip(),
+                        ),
+                    ),
                     Event.duration_sec == event_data.duration_sec,
                     Event.policy_id == event_data.policy_id,
                     Event.ts == event_ts,
