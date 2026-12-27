@@ -11,7 +11,7 @@ from backend.app.core.database import get_db
 from backend.app.models import AccessRequest, Child, Device, Parent
 from backend.app.api.deps import get_current_device
 from backend.app.api.auth import get_current_parent, require_csrf
-from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.ownership import get_child_for_actor, OwnershipError
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 
@@ -34,16 +34,25 @@ def list_access_requests(
 ) -> Dict[str, Any]:
     _, parent = auth
 
-    query = select(AccessRequest).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
-    count_query = select(func.count(AccessRequest.id)).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
-
-    if child_id:
-        try:
-            get_child_for_parent(db, child_id, parent.id)
-        except OwnershipError:
+    if getattr(parent, "role", "parent") == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return {"total": 0, "page": page, "page_size": page_size, "requests": []}
+        if child_id is not None and child_id != assigned:
             raise HTTPException(status_code=404, detail="Child not found")
-        query = query.where(AccessRequest.child_id == child_id)
-        count_query = count_query.where(AccessRequest.child_id == child_id)
+        query = select(AccessRequest).where(AccessRequest.child_id == assigned)
+        count_query = select(func.count(AccessRequest.id)).where(AccessRequest.child_id == assigned)
+    else:
+        query = select(AccessRequest).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+        count_query = select(func.count(AccessRequest.id)).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+
+        if child_id:
+            try:
+                get_child_for_actor(db, child_id, parent)
+            except OwnershipError:
+                raise HTTPException(status_code=404, detail="Child not found")
+            query = query.where(AccessRequest.child_id == child_id)
+            count_query = count_query.where(AccessRequest.child_id == child_id)
 
     if status:
         query = query.where(AccessRequest.status == status)

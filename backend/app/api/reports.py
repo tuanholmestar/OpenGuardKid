@@ -11,7 +11,12 @@ from backend.app.core.database import get_db
 from backend.app.models import Event, Child, Policy, Device, AccessRequest
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.children import get_effective_bonus_today_min
-from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.ownership import (
+    get_child_for_actor,
+    get_child_for_parent,
+    get_devices_for_actor,
+    OwnershipError,
+)
 from backend.app.core.crypto import decrypt_sensitive
 from backend.app.services.retention import run_retention
 from backend.app.services.audit_log import create_audit_log, get_audit_log_plaintext
@@ -105,7 +110,7 @@ def usage_daily(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -152,7 +157,7 @@ def usage_weekly(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -199,7 +204,7 @@ def top_apps(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -242,7 +247,7 @@ def top_domains(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -284,7 +289,7 @@ def blocked_count(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -316,7 +321,7 @@ def quota_usage(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -366,7 +371,7 @@ def child_activity(
 ) -> Dict[str, Any]:
     _, parent = auth
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -401,8 +406,9 @@ def device_status(
 ) -> Dict[str, Any]:
     _, parent = auth
 
-    from backend.app.services.ownership import get_devices_for_parent
-    devices = get_devices_for_parent(db, parent.id)
+    from backend.app.services.ownership import get_devices_for_actor
+
+    devices = get_devices_for_actor(db, parent)
 
     now = datetime.now(timezone.utc)
     result = []
@@ -436,16 +442,25 @@ def unlock_requests(
 ) -> Dict[str, Any]:
     _, parent = auth
 
-    query = select(AccessRequest).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
-    count_query = select(func.count(AccessRequest.id)).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
-
-    if child_id:
-        try:
-            get_child_for_parent(db, child_id, parent.id)
-        except OwnershipError:
+    if getattr(parent, "role", "parent") == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return {"total": 0, "requests": []}
+        if child_id is not None and child_id != assigned:
             raise HTTPException(status_code=404, detail="Child not found")
-        query = query.where(AccessRequest.child_id == child_id)
-        count_query = count_query.where(AccessRequest.child_id == child_id)
+        query = select(AccessRequest).where(AccessRequest.child_id == assigned)
+        count_query = select(func.count(AccessRequest.id)).where(AccessRequest.child_id == assigned)
+    else:
+        query = select(AccessRequest).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+        count_query = select(func.count(AccessRequest.id)).join(Child, AccessRequest.child_id == Child.id).where(Child.parent_id == parent.id)
+
+        if child_id:
+            try:
+                get_child_for_actor(db, child_id, parent)
+            except OwnershipError:
+                raise HTTPException(status_code=404, detail="Child not found")
+            query = query.where(AccessRequest.child_id == child_id)
+            count_query = count_query.where(AccessRequest.child_id == child_id)
 
     query = query.order_by(AccessRequest.created_at.desc())
 
@@ -492,10 +507,24 @@ def audit_history(
     filters: Dict[str, Any] = {}
     if action:
         filters["action"] = action
-    if child_id:
-        filters["child_id"] = child_id
 
-    logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
+    if getattr(parent, "role", "parent") == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return {"logs": [], "total": 0, "page": page, "page_size": page_size}
+        if child_id is not None and child_id != assigned:
+            raise HTTPException(status_code=404, detail="Child not found")
+        child = db.get(Child, assigned)
+        if child is None:
+            return {"logs": [], "total": 0, "page": page, "page_size": page_size}
+        filters["child_id"] = assigned
+        parent_id = child.parent_id
+    else:
+        if child_id:
+            filters["child_id"] = child_id
+        parent_id = parent.id
+
+    logs, total = get_audit_logs(db, parent_id, filters, page, page_size)
 
     return {
         "logs": [

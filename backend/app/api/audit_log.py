@@ -1,12 +1,14 @@
 """Audit Log API routes."""
 
 from fastapi import APIRouter, Depends, Query, Request, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
 import json
 
 from backend.app.core.database import get_db
+from backend.app.models import AuditLog, Child
 from backend.app.schemas.audit_log import (
     AuditLogFilter,
     AuditLogListResponse,
@@ -100,7 +102,21 @@ def list_audit_logs(
     if end_date:
         filters["end_date"] = end_date
 
-    logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
+    if getattr(parent, "role", "parent") == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return AuditLogListResponse(logs=[], total=0, page=page, page_size=page_size)
+        if child_id is not None and child_id != assigned:
+            raise HTTPException(status_code=404, detail="Child not found")
+        child = db.get(Child, assigned)
+        if child is None:
+            return AuditLogListResponse(logs=[], total=0, page=page, page_size=page_size)
+        filters["child_id"] = assigned
+        parent_id = child.parent_id
+    else:
+        parent_id = parent.id
+
+    logs, total = get_audit_logs(db, parent_id, filters, page, page_size)
 
     return AuditLogListResponse(
         logs=[_log_to_response(log) for log in logs],
@@ -120,18 +136,28 @@ def get_audit_log(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> AuditLogResponse:
-    """Get audit log detail. Parent must own the log."""
+    """Get audit log detail. Parent must own the log; child-view its assigned child's log."""
     _, parent = auth
 
-    from backend.app.models import AuditLog
-    from sqlalchemy import select
-
-    log = db.execute(
-        select(AuditLog).where(
-            AuditLog.id == log_id,
-            AuditLog.parent_id == parent.id,
-        )
-    ).scalar_one_or_none()
+    if getattr(parent, "role", "parent") == "child-view":
+        assigned = parent.child_view_child_id
+        child = db.get(Child, assigned) if assigned else None
+        if child is None:
+            raise HTTPException(status_code=404, detail="Audit log not found")
+        log = db.execute(
+            select(AuditLog).where(
+                AuditLog.id == log_id,
+                AuditLog.parent_id == child.parent_id,
+                AuditLog.child_id == assigned,
+            )
+        ).scalar_one_or_none()
+    else:
+        log = db.execute(
+            select(AuditLog).where(
+                AuditLog.id == log_id,
+                AuditLog.parent_id == parent.id,
+            )
+        ).scalar_one_or_none()
 
     if not log:
         raise HTTPException(status_code=404, detail="Audit log not found")

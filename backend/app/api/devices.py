@@ -23,8 +23,9 @@ from backend.app.schemas.devices import (
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.ws_agent import push_urgent_command
 from backend.app.services.ownership import (
+    get_device_for_actor,
     get_device_for_parent,
-    get_devices_for_parent,
+    get_devices_for_actor,
     OwnershipError,
 )
 from backend.app.services.audit_log import create_audit_log
@@ -98,7 +99,7 @@ def list_devices(
     """Get all devices belonging to children of the authenticated parent."""
     _, parent = auth
 
-    devices = get_devices_for_parent(db, parent.id)
+    devices = get_devices_for_actor(db, parent)
 
     return DeviceListResponse(devices=[_device_to_response(device) for device in devices])
 
@@ -113,11 +114,11 @@ def get_device(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> DeviceResponse:
-    """Get device details. Parent must own the device through child."""
+    """Get device details. Parent must own the device through child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        device = get_device_for_parent(db, device_id, parent.id)
+        device = get_device_for_actor(db, device_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Device not found")
 
@@ -135,11 +136,11 @@ def get_device_status(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> DeviceStatusResponse:
-    """Get device status. Parent must own the device through child."""
+    """Get device status. Parent must own the device through child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        device = get_device_for_parent(db, device_id, parent.id)
+        device = get_device_for_actor(db, device_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Device not found")
 

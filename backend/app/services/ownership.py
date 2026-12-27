@@ -65,6 +65,67 @@ def get_device_for_parent(db: Session, device_id: str, parent_id: str) -> Device
     return device
 
 
+def _role(parent: Parent) -> str:
+    return getattr(parent, "role", "parent")
+
+
+def get_child_for_actor(db: Session, child_id: str, parent: Parent) -> Child:
+    """Return a child visible to the authenticated actor.
+
+    ``child-view`` accounts are scoped to exactly one child through
+    ``child_view_child_id``; every other role must own the child.
+    """
+    if _role(parent) == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned or assigned != child_id:
+            raise OwnershipError("Child not found or access denied")
+        child = db.get(Child, child_id)
+        if child is None:
+            raise OwnershipError("Child not found or access denied")
+        return child
+    return get_child_for_parent(db, child_id, parent.id)
+
+
+def get_device_for_actor(db: Session, device_id: str, parent: Parent) -> Device:
+    """Return a device visible to the authenticated actor through its child."""
+    if _role(parent) == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            raise OwnershipError("Device not found or access denied")
+        device = db.get(Device, device_id)
+        if device is None or device.child_id != assigned:
+            raise OwnershipError("Device not found or access denied")
+        return device
+    return get_device_for_parent(db, device_id, parent.id)
+
+
+def get_children_for_actor(db: Session, parent: Parent) -> list[Child]:
+    """Return children visible to the authenticated actor."""
+    if _role(parent) == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return []
+        child = db.get(Child, assigned)
+        return [child] if child is not None else []
+    return db.execute(
+        select(Child).where(Child.parent_id == parent.id).order_by(Child.created_at.desc())
+    ).scalars().all()
+
+
+def get_devices_for_actor(db: Session, parent: Parent) -> list[Device]:
+    """Return devices visible to the authenticated actor through their children."""
+    if _role(parent) == "child-view":
+        assigned = parent.child_view_child_id
+        if not assigned:
+            return []
+        return db.execute(
+            select(Device)
+            .where(Device.child_id == assigned)
+            .order_by(Device.created_at.desc())
+        ).scalars().all()
+    return get_devices_for_parent(db, parent.id)
+
+
 def get_child_optional(db: Session, child_id: str, parent_id: str) -> Child | None:
     """
     Get a child if it exists and belongs to the parent, otherwise return None.

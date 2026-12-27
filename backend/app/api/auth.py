@@ -101,7 +101,11 @@ def require_csrf(
     if session_token:
         auth_service = AuthService(db)
         parent = auth_service.get_current_user(session_token)
-        if parent and getattr(parent, "role", "parent") == "child-view":
+        if (
+            parent
+            and getattr(parent, "role", "parent") == "child-view"
+            and request.url.path != "/auth/logout"
+        ):
             raise HTTPException(status_code=403, detail="Child view cannot modify data")
     # Check Origin/Referer for additional CSRF protection
     from backend.app.core.config import ALLOWED_ORIGINS

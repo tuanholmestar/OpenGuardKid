@@ -20,7 +20,7 @@ from backend.app.schemas.policies import (
     PolicyIntegrityResponse,
 )
 from backend.app.api.auth import get_current_parent, require_csrf
-from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.ownership import get_child_for_actor, get_child_for_parent, OwnershipError
 from backend.app.services.policy_integrity import (
     sign_policy,
     get_policy_integrity_info,
@@ -89,11 +89,11 @@ def list_policies(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> PolicyListResponse:
-    """Get all policies for a child. Parent must own the child."""
+    """Get all policies for a child. Parent must own the child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -116,11 +116,11 @@ def get_active_policy(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> ActivePolicyResponse:
-    """Get the currently active policy for a child. Parent must own the child."""
+    """Get the currently active policy for a child. Parent must own the child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -152,11 +152,11 @@ def get_policy(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> PolicyResponse:
-    """Get policy details. Parent must own the child."""
+    """Get policy details. Parent must own the child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -425,11 +425,11 @@ def get_policy_integrity(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> PolicyIntegrityResponse:
-    """Get policy integrity checksum for verification. Parent must own the child."""
+    """Get policy integrity checksum for verification. Parent must own the child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 

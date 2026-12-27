@@ -15,7 +15,7 @@ from backend.app.schemas.command import (
 )
 from backend.app.api.deps import get_current_device
 from backend.app.api.auth import get_current_parent, require_csrf
-from backend.app.services.ownership import get_device_for_parent, OwnershipError
+from backend.app.services.ownership import get_device_for_actor, OwnershipError
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 
@@ -105,11 +105,11 @@ def list_commands(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> CommandListResponse:
-    """List commands. Parent must own the device through its child."""
+    """List commands. Parent must own the device through its child; child-view its assigned child."""
     _, parent = auth
 
     try:
-        device = get_device_for_parent(db, device_id, parent.id)
+        device = get_device_for_actor(db, device_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Device not found")
 

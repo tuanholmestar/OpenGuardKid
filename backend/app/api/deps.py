@@ -106,7 +106,12 @@ async def require_device_access(
     parent = auth[1]
 
     role = getattr(parent, "role", "parent")
-    if role in ("child-view", "admin"):
+    if role == "child-view":
+        device = db.get(Device, device_id)
+        if device is None or device.child_id != parent.child_view_child_id:
+            raise HTTPException(status_code=404, detail="Device not found")
+        return (parent, device)
+    if role == "admin":
         device = db.get(Device, device_id)
         if device is None:
             raise HTTPException(status_code=404, detail="Device not found")
@@ -114,8 +119,6 @@ async def require_device_access(
         child = db.get(Child, device.child_id)
         if child is None or child.parent_id != parent.id:
             raise HTTPException(status_code=404, detail="Device not found")
-        if role == "child-view" and device.child_id != parent.child_view_child_id:
-            raise HTTPException(status_code=403, detail="Child view is restricted to its assigned child")
         return (parent, device)
 
     try:

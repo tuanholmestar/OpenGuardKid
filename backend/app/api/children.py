@@ -12,9 +12,17 @@ from backend.app.schemas.children import (
     ChildListResponse,
     ChildResponse,
     ChildUpdateRequest,
+    ChildViewProvisionRequest,
+    ChildViewProvisionResponse,
 )
 from backend.app.api.auth import get_current_parent, require_csrf
-from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.ownership import (
+    get_child_for_actor,
+    get_child_for_parent,
+    get_children_for_actor,
+    OwnershipError,
+)
+from backend.app.services.auth import hash_password
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 from backend.app.core.crypto import encrypt_sensitive, decrypt_sensitive, EncryptionKeyError
@@ -111,9 +119,7 @@ def list_children(
     """Get all children belonging to the authenticated parent."""
     _, parent = auth
 
-    children = db.execute(
-        select(Child).where(Child.parent_id == parent.id).order_by(Child.created_at.desc())
-    ).scalars().all()
+    children = get_children_for_actor(db, parent)
 
     return ChildListResponse(children=[_child_to_response(child) for child in children])
 
@@ -175,11 +181,11 @@ def get_child(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> ChildResponse:
-    """Get child details. Parent must own the child."""
+    """Get child details. Parent must own the child; child-view its assigned child."""
     auth_service, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -274,4 +280,64 @@ def delete_child(
         old_value=old_value,
     )
 
-    return None
+@router.post(
+    "/{child_id}/child-view",
+    response_model=ChildViewProvisionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Provision a child-view identity for a child",
+    dependencies=[Depends(require_csrf)],
+)
+def provision_child_view(
+    request: Request,
+    child_id: str,
+    data: ChildViewProvisionRequest,
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> ChildViewProvisionResponse:
+    """Provision a read-only child-view account for an owned child."""
+    _, parent = auth
+
+    # Verify ownership of the child
+    try:
+        child = get_child_for_parent(db, child_id, parent.id)
+    except OwnershipError:
+        raise HTTPException(status_code=404, detail="Child not found")
+
+    # Prevent duplicate child-view identity for this child
+    existing = db.execute(
+        select(Parent).where(
+            Parent.role == "child-view",
+            Parent.child_view_child_id == child.id,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Child view already provisioned")
+
+    # Prevent email collision
+    email = data.email.strip().lower()
+    if db.execute(select(Parent).where(Parent.email == email)).scalar_one_or_none() is not None:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    import secrets
+    new_id = secrets.token_urlsafe(24)
+    cv = Parent(
+        id=new_id,
+        email=email,
+        password_hash=hash_password(data.password),
+        full_name=data.full_name.strip(),
+        role="child-view",
+        is_active=True,
+        child_view_child_id=child.id,
+        consent_accepted_at=datetime.now(timezone.utc),
+    )
+    db.add(cv)
+    db.commit()
+    db.refresh(cv)
+
+    return ChildViewProvisionResponse(
+        id=cv.id,
+        email=cv.email,
+        role=cv.role,
+        child_id=child.id,
+        parent_id=parent.id,
+    )

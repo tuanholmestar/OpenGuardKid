@@ -31,7 +31,7 @@ This document describes the database schema for OpenGuard Kids backend. The sche
 | `email` | VARCHAR(255) | NO | — | UNIQUE (`uq_parents_email`) |
 | `password_hash` | VARCHAR(255) | NO | — | — |
 | `full_name` | VARCHAR(120) | NO | — | — |
-| `role` | VARCHAR(20) | NO | `'parent'` | CHECK `role IN ('parent')` (`ck_parents_role_valid`) |
+| `role` | VARCHAR(20) | NO | `'parent'` | CHECK `role IN ('parent','child-view','admin')` (`ck_parents_role_valid`) |
 | `is_active` | BOOLEAN | NO | `true` | — |
 | `consent_accepted_at` | DATETIME (UTC) | YES | — | — |
 | `totp_secret_encrypted` | VARCHAR(255) | YES | — | — |

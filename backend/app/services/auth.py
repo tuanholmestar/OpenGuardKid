@@ -115,7 +115,7 @@ def create_session(db: Session, user_id: str) -> tuple[str, str, SessionModel]:
 
 
 def get_session(db: Session, session_token: str) -> SessionModel | None:
-    """Get session from database if valid, not expired, and not revoked."""
+    """Get session from database if valid, not expired, not revoked, and account active."""
     if not session_token:
         return None
 
@@ -133,6 +133,12 @@ def get_session(db: Session, session_token: str) -> SessionModel | None:
     if now > session.expires_at:
         # Clean up expired session
         db.delete(session)
+        db.commit()
+        return None
+
+    parent = db.get(Parent, session.user_id)
+    if parent is None or not getattr(parent, "is_active", True):
+        session.revoked = True
         db.commit()
         return None
 
@@ -159,6 +165,19 @@ def revoke_all_user_sessions(db: Session, user_id: str) -> int:
     )
     db.commit()
     return result.rowcount
+
+
+def deactivate_account(db: Session, user_id: str) -> bool:
+    """Deactivate an account and invalidate all of its server-side sessions."""
+    parent = db.get(Parent, user_id)
+    if parent is None:
+        return False
+    parent.is_active = False
+    db.flush()
+    revoke_all_user_sessions(db, user_id)
+    db.commit()
+    db.refresh(parent)
+    return True
 
 
 def validate_csrf_token(db: Session, session_token: str, csrf_token: str) -> bool:

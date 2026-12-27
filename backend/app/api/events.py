@@ -20,7 +20,7 @@ from backend.app.schemas.events import (
 )
 from backend.app.api.deps import get_current_device
 from backend.app.api.auth import get_current_parent, require_csrf
-from backend.app.services.ownership import get_child_for_parent, OwnershipError
+from backend.app.services.ownership import get_child_for_actor, OwnershipError
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 
@@ -330,7 +330,7 @@ def list_events(
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
@@ -376,7 +376,7 @@ def get_event(
     _, parent = auth
 
     try:
-        child = get_child_for_parent(db, child_id, parent.id)
+        child = get_child_for_actor(db, child_id, parent)
     except OwnershipError:
         raise HTTPException(status_code=404, detail="Child not found")
 
