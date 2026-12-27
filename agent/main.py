@@ -4,10 +4,16 @@ import argparse
 import asyncio
 from dataclasses import replace
 import json
+import multiprocessing
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, MutableMapping, Optional, TextIO
+from typing import Any, Dict, List, MutableMapping, Optional, TextIO
+
+if __package__ in (None, "") and not getattr(sys, "frozen", False):
+    _REPO_ROOT_STR = str(Path(__file__).resolve().parents[1])
+    if _REPO_ROOT_STR not in sys.path:
+        sys.path.insert(0, _REPO_ROOT_STR)
 
 from agent.config import (
     AgentConfig,
@@ -69,6 +75,30 @@ ALLOWED_RUNTIME_ENV_KEYS: frozenset[str] = frozenset(
 )
 
 
+def get_runtime_env_candidate_paths() -> List[Path]:
+    """Return ordered `runtime_env.json` lookup paths.
+
+    In normal Python/CLI runs, checks `%LOCALAPPDATA%\\OpenGuardKids\\agent\\runtime_env.json`.
+    In frozen PyInstaller `.exe` runs, also checks beside `OpenGuardKids.exe`
+    (`C:\\Program Files\\OpenGuardKids\\runtime_env.json`) and `%PROGRAMDATA%` so a
+    multi-user family Windows PC (Admin parent installer + Standard-user child login)
+    resolves public runtime settings reliably.
+    """
+    candidates: List[Path] = [get_config_path() / RUNTIME_ENV_FILENAME]
+    if getattr(sys, "frozen", False):
+        exe_path = getattr(sys, "executable", None)
+        if exe_path:
+            exe_candidate = Path(exe_path).resolve().parent / RUNTIME_ENV_FILENAME
+            if exe_candidate not in candidates:
+                candidates.append(exe_candidate)
+        if os.name == "nt":
+            program_data = Path(os.getenv("PROGRAMDATA", r"C:\ProgramData"))
+            pd_candidate = program_data / "OpenGuardKids" / "agent" / RUNTIME_ENV_FILENAME
+            if pd_candidate not in candidates:
+                candidates.append(pd_candidate)
+    return candidates
+
+
 def load_runtime_env_file(
     path: Optional[Path] = None,
     environ: Optional[MutableMapping[str, str]] = None,
@@ -78,40 +108,41 @@ def load_runtime_env_file(
     Fills unset (or blank) environment variables from `ALLOWED_RUNTIME_ENV_KEYS`
     without ever overriding explicit values already present in `environ` / `os.environ`.
     """
-    target_path = path if path is not None else (get_config_path() / RUNTIME_ENV_FILENAME)
+    candidate_paths = [path] if path is not None else get_runtime_env_candidate_paths()
     target_env = environ if environ is not None else os.environ
 
-    if not target_path.exists():
-        return {}
-
-    try:
-        raw_payload = json.loads(target_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError) as error:
-        logger.warning("Ignoring unreadable runtime_env.json at %s: %s", target_path, error)
-        return {}
-
-    if not isinstance(raw_payload, dict):
-        logger.warning("Ignoring invalid runtime_env.json (expected JSON object): %s", target_path)
-        return {}
-
     applied: Dict[str, str] = {}
-    for raw_key, raw_val in raw_payload.items():
-        key = str(raw_key or "").strip()
-        if key not in ALLOWED_RUNTIME_ENV_KEYS:
+    for target_path in candidate_paths:
+        if not target_path.exists():
             continue
-        if raw_val is None or isinstance(raw_val, (dict, list)):
+
+        try:
+            raw_payload = json.loads(target_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as error:
+            logger.warning("Ignoring unreadable runtime_env.json at %s: %s", target_path, error)
             continue
-        if isinstance(raw_val, bool):
-            val = "1" if raw_val else "0"
-        else:
-            val = str(raw_val).strip()
-        if not val:
+
+        if not isinstance(raw_payload, dict):
+            logger.warning("Ignoring invalid runtime_env.json (expected JSON object): %s", target_path)
             continue
-        existing = target_env.get(key)
-        if existing is not None and str(existing).strip() != "":
-            continue
-        target_env[key] = val
-        applied[key] = val
+
+        for raw_key, raw_val in raw_payload.items():
+            key = str(raw_key or "").strip()
+            if key not in ALLOWED_RUNTIME_ENV_KEYS:
+                continue
+            if raw_val is None or isinstance(raw_val, (dict, list)):
+                continue
+            if isinstance(raw_val, bool):
+                val = "1" if raw_val else "0"
+            else:
+                val = str(raw_val).strip()
+            if not val:
+                continue
+            existing = target_env.get(key)
+            if existing is not None and str(existing).strip() != "":
+                continue
+            target_env[key] = val
+            applied[key] = val
 
     return applied
 
@@ -781,9 +812,20 @@ async def main() -> int:
         print(msg)
         return 0 if ok else 1
 
-    # Default to status if no action specified
+    # Default to full Guardy GUI + Tray + DNS Proxy + Enforce mode when launched
+    # as a standalone frozen windowless executable (`OpenGuardKids.exe`) without CLI flags;
+    # keep `--status` as default for normal CLI/Python invocations.
     if not (args.pair or args.status or args.clear or args.run or args.once):
-        args.status = True
+        if getattr(sys, "frozen", False):
+            args.run = True
+            args.enforce = True
+            args.enable_dns_proxy = True
+            args.configure_system_dns = True
+            args.tray = True
+            if not args.no_gui:
+                args.gui = True
+        else:
+            args.status = True
 
     # Run requested action
     if args.pair:
@@ -814,7 +856,8 @@ async def main() -> int:
 
 
 def cli_entry() -> None:
-    """Synchronous entry point for console script."""
+    """Synchronous entry point for console script and frozen GUI executable."""
+    multiprocessing.freeze_support()
     ensure_safe_stdio()
     try:
         exit_code = asyncio.run(main())

@@ -77,7 +77,14 @@ def build_schtasks_install_command(
 ) -> list[str]:
     """Build a Windows Task Scheduler command for auto-starting the Agent at logon."""
     py_exe = python_executable or sys.executable
-    task_cmd = f'"{py_exe}" -m agent.main {extra_args}'.strip()
+    is_frozen_exe = (
+        (python_executable is None and bool(getattr(sys, "frozen", False)))
+        or Path(py_exe).name.lower() == "openguardkids.exe"
+    )
+    if is_frozen_exe:
+        task_cmd = f'"{py_exe}" {extra_args}'.strip()
+    else:
+        task_cmd = f'"{py_exe}" -m agent.main {extra_args}'.strip()
     if working_dir:
         task_cmd = f'cmd /c cd /d "{working_dir}" && {task_cmd}'
     return [

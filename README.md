@@ -109,6 +109,18 @@ Once paired, try these side-by-side (**Parent Browser** ↔ **Child VM**):
   ```powershell
   .\agent\scripts\harden-acl.ps1
   ```
+- **Anti-bypass browser DNS/DoH Firewall Lock (optional, reversible):**  
+  Blocks browsers (Chrome, Edge, Firefox, Brave, Opera) from bypassing `127.0.0.1:53` via external port `53` or public DoH/DoQ (`1.1.1.1`, `8.8.8.8`, `9.9.9.9` on `443/853`) while keeping OpenGuard Kids' own DNS Proxy working:
+  ```powershell
+  .\agent\scripts\harden-firewall-dns.ps1
+  # To undo cleanly:
+  .\agent\scripts\harden-firewall-dns.ps1 -Revert
+  ```
+- **Parent forgot their password (self-hosted CLI recovery):**
+  ```powershell
+  .\.venv\Scripts\python.exe -m backend.scripts.reset_password --email parent@example.com --password "NewStrongPassword2026"
+  ```
+  *(Re-hashes with Argon2id, clears any login lockout, revokes old sessions, and logs an audit entry.)*
 - **Want to preview Dashboard UI without running the Backend?**
   ```powershell
   cd dashboard
@@ -116,6 +128,44 @@ Once paired, try these side-by-side (**Parent Browser** ↔ **Child VM**):
   npm run dev
   ```
   *(By default `VITE_USE_MOCK=false` connects to the real Backend via Vite's proxy.)*
+
+---
+
+## Real-Family Deployment (1–2 Families: Parent at Work ↔ Child at Home)
+
+For **1–2 real families**, SQLite is already sufficient—you just need **(1) an HTTPS server reachable over the internet** and **(2) the standalone `OpenGuardKids.exe`** on the child's Windows PC (so the child's PC never needs Python or PowerShell).
+
+### 1. Host the Unified Parent + API Server Over HTTPS (Single Origin)
+
+FastAPI automatically serves both the built Parent Dashboard (`dashboard/dist/`) and the API + WebSocket (`/ws/agent`) from **one single HTTPS URL** (zero CORS or cookie issues on phones or work laptops):
+
+- **Option A — Free Instant Remote Access (\$0, Cloudflare Quick Tunnel):**
+  1. Install `cloudflared` once: `winget install Cloudflare.cloudflared`
+  2. Run:
+     ```powershell
+     .\scripts\start-remote-family.ps1
+     ```
+  3. It builds `dashboard/dist`, opens a live `https://*.trycloudflare.com` tunnel, **auto-computes the exact TLS SPKI SHA-256 Pin (`OGK_TLS_PINS_SHA256`)**, and prints the Parent URL (open on your phone 4G or work laptop!) and the Child setup values.
+
+- **Option B — Always-On Cloud Hosting (`Dockerfile` + `render.yaml`):**
+  - Deploy directly from GitHub using the included `Dockerfile` and `render.yaml` (Render, Railway, Fly.io, or any Docker VPS) with a persistent `/data` disk for `openguard_kids.db`.
+  - Set `ENVIRONMENT=production`, `ALLOWED_ORIGINS=https://your-domain.com`, `OGK_AES_GCM_KEY`, `POLICY_ED25519_PRIVATE_KEY_B64`, and `POLICY_ED25519_PUBLIC_KEY_B64` in your host's environment variables.
+
+### 2. Build & Install Standalone `OpenGuardKids.exe` on the Child's PC (No Python Needed!)
+
+1. **On your dev/build PC**, bundle the standalone Windows executable + installer folder:
+   ```powershell
+   .\agent\scripts\build-child-exe.ps1
+   ```
+   This produces a ready-to-copy folder: `dist\OpenGuardKids-Child-Installer\`.
+2. **Copy that folder to the child's Windows PC** (USB or cloud drive) and run as Administrator once:
+   ```powershell
+   .\Install-OpenGuardKids.ps1 -ServerUrl "https://your-domain-or-tunnel" -PublicKeyB64 "<ED25519_PUB_B64>" -TlsPinsSha256 "<TLS_PIN>" -EnableFirewallLock
+   ```
+   - Installs `OpenGuardKids.exe` to `C:\Program Files\OpenGuardKids\`,
+   - Registers an elevated **Auto-Start at Logon** Scheduled Task (runs automatically on every reboot with zero UAC prompt for the child),
+   - Applies DoH hardening, NTFS ACLs, and optional browser DNS firewall lock,
+   - Launches **Guardy Kid Companion** → opens the **GUI Pairing Wizard** so the parent just types the 8-character code once from their phone/work laptop!
 
 ---
 

@@ -248,6 +248,8 @@ def ensure_demo_ed25519_keys(
             updates["PAIRING_PEPPER"] = f"demo-pepper-{secrets.token_hex(16)}"
         if "POLICY_SIGNING_SECRET" not in file_env:
             updates["POLICY_SIGNING_SECRET"] = f"demo-hmac-{secrets.token_hex(16)}"
+        if not file_env.get("IP_HASH_SECRET", "").strip():
+            updates["IP_HASH_SECRET"] = secrets.token_hex(24)
         upsert_env_file(env_path, updates)
         persisted_to = env_path
 

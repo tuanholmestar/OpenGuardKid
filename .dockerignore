@@ -1,0 +1,13 @@
+.git
+.venv
+agent/venv
+backend/.env
+backend/data
+dashboard/node_modules
+dashboard/dist
+docs/*.pdf
+freelance-radar
+**/__pycache__
+**/*.pyc
+**/*.sqlite3
+**/*.db

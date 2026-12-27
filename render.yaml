@@ -1,0 +1,37 @@
+# Render.com 1-click deployment blueprint for 1-2 families (single-origin HTTPS + SQLite disk)
+services:
+  - type: web
+    name: openguard-kids
+    runtime: docker
+    plan: starter
+    healthCheckPath: /health
+    disk:
+      name: ogk-sqlite-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: OGK_SERVE_DASHBOARD
+        value: "true"
+      - key: DATABASE_URL
+        value: "sqlite:////data/openguard_kids.db"
+      - key: TRUSTED_PROXY_COUNT
+        value: "1"
+      - key: POLICY_SIGNING_KEY_ID
+        value: "ed25519-family-v1"
+      # Set these secret/domain values in the Render Dashboard before first deploy:
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: POLICY_ED25519_PRIVATE_KEY_B64
+        sync: false
+      - key: POLICY_ED25519_PUBLIC_KEY_B64
+        sync: false
+      - key: POLICY_SIGNING_SECRET
+        generateValue: true
+      - key: PAIRING_PEPPER
+        generateValue: true
+      - key: IP_HASH_SECRET
+        generateValue: true
+      - key: OGK_AES_GCM_KEY
+        sync: false

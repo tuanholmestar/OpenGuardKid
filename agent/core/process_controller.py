@@ -50,6 +50,7 @@ PROTECTED_PROCESSES: Set[str] = {
     "taskmgr.exe",
     "lsaiso.exe",
     "ntoskrnl.exe",
+    "openguardkids.exe",
 }
 
 GROUP_NAME_MAP: Dict[str, str] = {

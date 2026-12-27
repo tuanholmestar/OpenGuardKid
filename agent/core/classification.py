@@ -10,11 +10,54 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-DATA_PATH = Path(__file__).resolve().parents[1] / "data" / "classification_domains.json"
+_AGENT_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _AGENT_DIR.parent
+DEFAULT_CLASSIFICATION_REL_PATH = "agent/data/classification_domains.json"
+
+
+def resolve_bundled_data_path(relative_path: str) -> Path:
+    """Resolve a bundled data file path for both PyInstaller frozen and repo runs.
+
+    When ``getattr(sys, "frozen", False)`` is True, checks
+    ``Path(sys._MEIPASS) / "agent" / "data" / ...`` first (matching
+    ``agent/openguard_kids.spec``), falling back to the normal repository path.
+    """
+    rel = Path(relative_path)
+    if rel.parts and rel.parts[0] == "agent":
+        bundle_rel = rel
+        repo_candidate = _REPO_ROOT / rel
+    elif rel.parts and rel.parts[0] == "data":
+        bundle_rel = Path("agent") / rel
+        repo_candidate = _AGENT_DIR / rel
+    else:
+        bundle_rel = Path("agent") / "data" / rel
+        repo_candidate = _AGENT_DIR / "data" / rel
+
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            meipass_root = Path(meipass)
+            primary = meipass_root / bundle_rel
+            if primary.exists():
+                return primary
+            alt = meipass_root / rel
+            if alt.exists():
+                return alt
+        exe_path = getattr(sys, "executable", None)
+        if exe_path:
+            exe_candidate = Path(exe_path).resolve().parent / bundle_rel
+            if exe_candidate.exists():
+                return exe_candidate
+
+    return repo_candidate
+
+
+DATA_PATH = resolve_bundled_data_path(DEFAULT_CLASSIFICATION_REL_PATH)
 
 DEFAULT_GROUPS = (
     "cat-edu",
@@ -41,8 +84,13 @@ class ClassificationDataset:
     index: Dict[str, ClassifiedDomain] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, path: str | Path = DATA_PATH) -> "ClassificationDataset":
-        with open(path, encoding="utf-8") as f:
+    def load(cls, path: Optional[str | Path] = None) -> "ClassificationDataset":
+        resolved_path = (
+            resolve_bundled_data_path(DEFAULT_CLASSIFICATION_REL_PATH)
+            if path is None
+            else Path(path)
+        )
+        with open(resolved_path, encoding="utf-8") as f:
             data = json.load(f)
 
         groups = {}
@@ -94,10 +142,12 @@ class ClassificationDataset:
 _dataset: Optional[ClassificationDataset] = None
 
 
-def load_classification_dataset(path: str | Path = DATA_PATH) -> ClassificationDataset:
+def load_classification_dataset(path: Optional[str | Path] = None) -> ClassificationDataset:
     global _dataset
+    if path is not None:
+        return ClassificationDataset.load(path)
     if _dataset is None:
-        _dataset = ClassificationDataset.load(path)
+        _dataset = ClassificationDataset.load()
     return _dataset
 
 
