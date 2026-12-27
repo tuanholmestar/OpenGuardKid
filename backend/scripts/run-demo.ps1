@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Prepare and run OpenGuard Kids Backend for the 2-Machine VirtualBox NAT Demo.
 
@@ -139,16 +139,20 @@ if ($ResetDb) {
 
 Push-Location $RepoRoot
 try {
-    # 2. Ensure real Ed25519 keys exist in process env (and gitignored backend/.env)
-    if ([string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PRIVATE_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PUBLIC_KEY_B64)) {
-        Write-Host "[2/5] Provisioning local demo Ed25519 keypair into gitignored backend\.env..." -ForegroundColor Yellow
+    # 2. Ensure real Ed25519 keys & AES-GCM encryption key exist in process env (and gitignored backend/.env)
+    if ([string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PRIVATE_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PUBLIC_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:OGK_AES_GCM_KEY)) {
+        Write-Host "[2/5] Provisioning local demo Ed25519 & AES-GCM keys into gitignored backend\.env..." -ForegroundColor Yellow
         & $Python -m backend.scripts.seed_demo --keys-only --env-file $EnvFile | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate local Ed25519 demo keys."
+            throw "Failed to generate local demo keys."
         }
         Import-DotEnv -Path $EnvFile -Overwrite
     } else {
-        Write-Host "[2/5] Real Ed25519 keys detected in environment." -ForegroundColor Green
+        Write-Host "[2/5] Real Ed25519 & AES-GCM keys detected in environment." -ForegroundColor Green
+    }
+
+    if ([string]::IsNullOrWhiteSpace($env:OGK_AES_GCM_KEY)) {
+        throw "OGK_AES_GCM_KEY is still unset after key provisioning."
     }
 
     if ([string]::IsNullOrWhiteSpace($env:POLICY_SIGNING_KEY_ID)) {

@@ -1,5 +1,6 @@
 """HTTP client for agent-backend communication."""
 
+import inspect
 import json
 import os
 import ssl
@@ -109,7 +110,7 @@ class HTTPClient:
         agent_version: str = "0.1.0",
         tls_pins_sha256: Optional[str] = None,
         env: Optional[str] = None,
-        refresh_callback: Optional[Callable[[], Awaitable[Optional[str]]]] = None,
+        refresh_callback: Optional[Callable[..., Awaitable[Optional[str]]]] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -168,9 +169,30 @@ class HTTPClient:
 
     def set_refresh_callback(
         self,
-        callback: Optional[Callable[[], Awaitable[Optional[str]]]],
+        callback: Optional[Callable[..., Awaitable[Optional[str]]]],
     ) -> None:
         self.refresh_callback = callback
+
+    async def _invoke_refresh_callback(self, failed_token: str) -> Optional[str]:
+        callback = self.refresh_callback
+        if callback is None:
+            return None
+        try:
+            sig = inspect.signature(callback)
+            accepts_arg = any(
+                param.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.VAR_POSITIONAL,
+                )
+                for param in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_arg = False
+        if accepts_arg:
+            return await callback(failed_token)
+        return await callback()
 
     async def _request(
         self,
@@ -223,7 +245,7 @@ class HTTPClient:
             and refresh_attempts < MAX_TOKEN_REFRESH_RETRIES
         ):
             try:
-                refreshed_token = await self.refresh_callback()
+                refreshed_token = await self._invoke_refresh_callback(device_token)
             except Exception as error:
                 logger.warning("Device token refresh failed: %s", error)
                 refreshed_token = None

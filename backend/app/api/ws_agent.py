@@ -11,20 +11,73 @@ This provides sub-second urgent command delivery (target: ACK within 5s).
 """
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 from datetime import datetime, timezone
 from typing import Dict
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import select
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from backend.app.core.database import get_db
+from backend.app.core.database import SessionLocal, get_db
 from backend.app.models import Command, Device
 from backend.app.services.auth import _hash_token
 
 router = APIRouter(tags=["Agent WebSocket"])
 
+WS_CLOSE_TOKEN_EXPIRED = 4001
+
+
+@contextmanager
+def _ws_db_session(websocket: WebSocket) -> Iterator[Session]:
+    """Open a short-lived SQLAlchemy session for WebSocket DB operations.
+
+    Honors FastAPI `get_db` dependency overrides in tests while opening an
+    independent thread-safe Session against the override's Engine so the
+    WebSocket handler never holds a long-lived session or collides with a
+    caller's Session across threads.
+    """
+    override = websocket.app.dependency_overrides.get(get_db)
+    if override is not None:
+        gen = override()
+        override_db: Session
+        close_gen = False
+        if isinstance(gen, Iterator):
+            override_db = next(gen)
+            close_gen = True
+        else:
+            override_db = gen
+        try:
+            bind = override_db.get_bind()
+            if isinstance(bind, Engine):
+                session = Session(bind=bind, autoflush=False, autocommit=False)
+                try:
+                    yield session
+                except Exception:
+                    session.rollback()
+                    raise
+                finally:
+                    session.close()
+            else:
+                yield override_db
+        finally:
+            if close_gen:
+                try:
+                    next(gen)
+                except StopIteration:
+                    pass
+        return
+
+    db = SessionLocal()
+    try:
+        yield db
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 class ConnectionManager:
@@ -39,8 +92,9 @@ class ConnectionManager:
         async with self._lock:
             self._connections[device_id] = websocket
 
-    def disconnect(self, device_id: str) -> None:
-        self._connections.pop(device_id, None)
+    def disconnect(self, device_id: str, websocket: WebSocket | None = None) -> None:
+        if websocket is None or self._connections.get(device_id) is websocket:
+            self._connections.pop(device_id, None)
 
     def is_connected(self, device_id: str) -> bool:
         return device_id in self._connections
@@ -53,7 +107,7 @@ class ConnectionManager:
             await websocket.send_text(json.dumps(message))
             return True
         except Exception:
-            self.disconnect(device_id)
+            self.disconnect(device_id, websocket)
             return False
 
 
@@ -74,15 +128,13 @@ def _extract_token(websocket: WebSocket) -> str | None:
 
 
 @router.websocket("/ws/agent")
-async def agent_websocket(
-    websocket: WebSocket,
-    db: Session = Depends(get_db),
-) -> None:
+async def agent_websocket(websocket: WebSocket) -> None:
     """WebSocket endpoint for the Windows Agent to receive urgent commands.
 
     Token is expected in the ``Authorization: Bearer <token>`` header.
-    After authentication the connection stays open. Messages from the Agent
-    with ``type == "command_ack"`` acknowledge a previously pushed command.
+    After authentication the connection stays open without holding a DB session.
+    Short-lived DB sessions are opened only during initial auth and when
+    processing each ``command_ack`` message.
     """
     token = _extract_token(websocket)
     if not token:
@@ -90,15 +142,32 @@ async def agent_websocket(
         return
 
     token_hash = _hash_token(token)
-    device = (
-        db.execute(select(Device).where(Device.device_token_hash == token_hash))
-        .scalar_one_or_none()
-    )
-    if device is None or not device.is_active:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+    device_id: str | None = None
+    close_code: int | None = None
+
+    with _ws_db_session(websocket) as db:
+        device = (
+            db.execute(select(Device).where(Device.device_token_hash == token_hash))
+            .scalar_one_or_none()
+        )
+        if device is None or not device.is_active:
+            close_code = status.WS_1008_POLICY_VIOLATION
+        elif device.access_token_expires_at is not None:
+            expires_at = device.access_token_expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) >= expires_at:
+                close_code = WS_CLOSE_TOKEN_EXPIRED
+            else:
+                device_id = device.id
+        else:
+            device_id = device.id
+
+    if close_code is not None or device_id is None:
+        await websocket.close(code=close_code or status.WS_1008_POLICY_VIOLATION)
         return
 
-    await manager.connect(device.id, websocket)
+    await manager.connect(device_id, websocket)
     try:
         while True:
             raw = await websocket.receive_text()
@@ -114,30 +183,35 @@ async def agent_websocket(
             if not command_id:
                 continue
 
-            command = (
-                db.execute(
-                    select(Command).where(
-                        Command.id == command_id, Command.device_id == device.id
+            with _ws_db_session(websocket) as db:
+                command = (
+                    db.execute(
+                        select(Command).where(
+                            Command.id == command_id, Command.device_id == device_id
+                        )
                     )
+                    .scalar_one_or_none()
                 )
-                .scalar_one_or_none()
-            )
-            if command is None or command.status != "pending":
-                continue
+                if command is None or command.status != "pending":
+                    continue
 
-            now = datetime.now(timezone.utc)
-            if command.expires_at and command.expires_at <= now:
-                command.status = "expired"
+                now = datetime.now(timezone.utc)
+                if command.expires_at is not None:
+                    cmd_expires = command.expires_at
+                    if cmd_expires.tzinfo is None:
+                        cmd_expires = cmd_expires.replace(tzinfo=timezone.utc)
+                    if cmd_expires <= now:
+                        command.status = "expired"
+                        db.commit()
+                        continue
+
+                command.status = "acknowledged"
+                command.acknowledged_at = now
                 db.commit()
-                continue
-
-            command.status = "acknowledged"
-            command.acknowledged_at = now
-            db.commit()
     except WebSocketDisconnect:
         pass
     finally:
-        manager.disconnect(device.id)
+        manager.disconnect(device_id, websocket)
 
 
 async def push_urgent_command(device_id: str, message: dict) -> bool:

@@ -527,3 +527,133 @@ def test_tray_app_custom_reason_dialog_cancel_and_warnings():
     assert tray.check_and_notify_warnings(9) == []
     assert tray.check_and_notify_warnings(5) == [5]
     assert len(dispatcher.history) == 4
+
+
+@pytest.mark.asyncio
+async def test_agent_service_ws_url_and_ensure_ws_client_config_forwarding(tmp_path):
+    """AgentService.ws_url resolves config.backend_base_url and _ensure_ws_client forwards TLS pins, env, and token_provider."""
+    from unittest.mock import patch
+
+    config = AgentConfig(
+        backend_base_url="http://192.168.189.1:8000",
+        agent_version="0.1.0",
+        http_timeout_seconds=5.0,
+        pairing_code=None,
+        child_id="child_1",
+        device_name="PC",
+        log_level="INFO",
+        ed25519_public_key_pem=None,
+        ed25519_key_id=None,
+        tls_pins_sha256="PIN_ABC",
+        env="development",
+    )
+    store = EventStore(str(tmp_path / "agent.sqlite3"), device_id="dev_1", child_id="child_1")
+    token_provider = lambda: "live-token"
+
+    class _ActiveSource:
+        def sample(self):
+            return ActivitySample("active", "app.exe", 0)
+
+    service = AgentService(
+        store=store,
+        activity_source=_ActiveSource(),
+        config=config,
+        device_token_provider=token_provider,
+    )
+    try:
+        assert service.ws_url == "ws://192.168.189.1:8000"
+        with patch("agent.service.ws_agent_client.WebSocketAgentClient.connect", new_callable=AsyncMock) as mock_ws_connect:
+            await service._ensure_ws_client("initial-token")
+            mock_ws_connect.assert_awaited_once()
+
+        assert service.ws_client is not None
+        assert service.ws_client._url() == "ws://192.168.189.1:8000/ws/agent"
+        assert service.ws_client.tls_pins_sha256 == "PIN_ABC"
+        assert service.ws_client.env == "development"
+        assert service.ws_client.token_provider is token_provider
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_sync_with_backend_rereads_fresh_token_after_rotation(tmp_path):
+    """sync_with_backend re-reads device_token_provider() before each call instead of reusing a stale token."""
+    current_token = {"value": "tok-old"}
+    observed_tokens = []
+
+    async def _post_side_effect(endpoint, json_data=None, device_token=None, extra_headers=None):
+        observed_tokens.append((endpoint, device_token))
+        if endpoint == "/heartbeat":
+            # Simulate transparent 401 refresh rotating the stored token during heartbeat
+            current_token["value"] = "tok-new"
+            return {
+                "policy_version": 1,
+                "policy_updated": False,
+                "commands": [
+                    {
+                        "id": "cmd_unlock_1",
+                        "command_type": "unlock",
+                        "parameters": {},
+                    }
+                ],
+                "server_time": "2026-12-21T09:00:00Z",
+            }
+        return {"id": "ok", "status": "acknowledged"}
+
+    async def _get_side_effect(endpoint, device_token=None, extra_headers=None):
+        observed_tokens.append((endpoint, device_token))
+        if endpoint == "/access-requests/device/status":
+            return {"requests": []}
+        return {}
+
+    client = _FakeHTTPClient(
+        post_mock=AsyncMock(side_effect=_post_side_effect),
+        get_mock=AsyncMock(side_effect=_get_side_effect),
+    )
+    config = AgentConfig(
+        backend_base_url="http://localhost:8000",
+        agent_version="0.1.0",
+        http_timeout_seconds=5.0,
+        pairing_code=None,
+        child_id="child_1",
+        device_name="PC",
+        log_level="INFO",
+        ed25519_public_key_pem=None,
+        ed25519_key_id=None,
+    )
+    store = EventStore(str(tmp_path / "agent.sqlite3"), device_id="dev_1", child_id="child_1")
+    store.save_policy(
+        {
+            "policy_id": "pol_1",
+            "version": 1,
+            "timezone": "Asia/Ho_Chi_Minh",
+            "weekday_quota_minutes": 120,
+            "weekend_quota_minutes": 180,
+            "weekly_schedule": [[True] * 48 for _ in range(7)],
+        }
+    )
+    store.log_event("blocked_app", datetime(2026, 12, 21, 8, 55, tzinfo=timezone.utc), subject="game.exe")
+
+    class _ActiveSource:
+        def sample(self):
+            return ActivitySample("active", "app.exe", 0)
+
+    service = AgentService(
+        store=store,
+        activity_source=_ActiveSource(),
+        config=config,
+        http_client=client,
+        device_token_provider=lambda: current_token["value"],
+    )
+    try:
+        now = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        await service.sync_with_backend(now, force=True)
+
+        assert observed_tokens[0] == ("/heartbeat", "tok-old")
+        # All subsequent calls in the same cycle must see the rotated token
+        subsequent = dict(observed_tokens[1:])
+        assert subsequent["/access-requests/device/status"] == "tok-new"
+        assert subsequent["/commands/cmd_unlock_1/ack"] == "tok-new"
+        assert any(ep.startswith("/events") and tok == "tok-new" for ep, tok in observed_tokens[1:])
+    finally:
+        store.close()

@@ -91,6 +91,26 @@ def get_current_parent(
     return auth_service, parent
 
 
+def require_csrf_allow_child_view(
+    request: Request,
+    session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    db: Session = Depends(get_db),
+) -> None:
+    """Validate Origin and CSRF double-submit token without blocking child-view logout."""
+    # Check Origin/Referer for additional CSRF protection
+    from backend.app.core.config import ALLOWED_ORIGINS
+    if not validate_origin(request, ALLOWED_ORIGINS):
+        raise HTTPException(status_code=403, detail="Invalid origin")
+
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not session_token or not csrf_token:
+            raise HTTPException(status_code=403, detail="CSRF token required")
+
+        if not validate_csrf_token(db, session_token, csrf_token):
+            raise HTTPException(status_code=403, detail="Invalid CSRF token")
+
+
 def require_csrf(
     request: Request,
     session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
@@ -103,17 +123,12 @@ def require_csrf(
         parent = auth_service.get_current_user(session_token)
         if parent and getattr(parent, "role", "parent") == "child-view":
             raise HTTPException(status_code=403, detail="Child view cannot modify data")
-    # Check Origin/Referer for additional CSRF protection
-    from backend.app.core.config import ALLOWED_ORIGINS
-    if not validate_origin(request, ALLOWED_ORIGINS):
-        raise HTTPException(status_code=403, detail="Invalid origin")
-
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        if not session_token or not csrf_token:
-            raise HTTPException(status_code=403, detail="CSRF token required")
-
-        if not validate_csrf_token(db, session_token, csrf_token):
-            raise HTTPException(status_code=403, detail="Invalid CSRF token")
+    require_csrf_allow_child_view(
+        request=request,
+        session_token=session_token,
+        csrf_token=csrf_token,
+        db=db,
+    )
 
 
 def require_csrf_or_origin(
@@ -230,7 +245,7 @@ def login(
 @router.post(
     "/logout",
     summary="Logout current session",
-    dependencies=[Depends(require_csrf)],
+    dependencies=[Depends(require_csrf_allow_child_view)],
 )
 def logout(
     response: Response,

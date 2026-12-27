@@ -550,3 +550,71 @@ class TestTlsPinningOnConnection:
             mock_verify.assert_called_once()
             args = mock_verify.call_args
             assert args[0][0] == "https://api.example.com:8443"  # same base_url as request
+
+
+class TestConcurrentTokenRefreshSerialization:
+    """Tests ensuring concurrent refresh_device_tokens calls do not double-POST stale refresh tokens."""
+
+    @pytest.mark.asyncio
+    async def test_concurrent_refresh_device_tokens_serialized_single_post(self):
+        import asyncio
+        from agent.service import pairing as pairing_module
+
+        creds = {
+            "device_id": "dev-123",
+            "access_token": "tok-old",
+            "refresh_token": "ref-old",
+        }
+        post_calls = []
+
+        class _FakeRefreshClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def post(self, endpoint, payload, **kwargs):
+                post_calls.append((endpoint, dict(payload)))
+                # Yield control so concurrent callers pile up waiting on the lock
+                await asyncio.sleep(0.05)
+                return {
+                    "device_id": "dev-123",
+                    "device_token": "tok-new",
+                    "refresh_token": "ref-new",
+                }
+
+        caller_client = HTTPClient(base_url="http://localhost:8000", timeout=5.0)
+
+        with (
+            patch.object(pairing_module, "load_device_id", side_effect=lambda: creds["device_id"]),
+            patch.object(pairing_module, "load_device_token", side_effect=lambda: creds["access_token"]),
+            patch.object(pairing_module, "load_refresh_token", side_effect=lambda: creds["refresh_token"]),
+            patch.object(pairing_module, "save_device_token", side_effect=lambda t: creds.__setitem__("access_token", t)),
+            patch.object(pairing_module, "save_refresh_token", side_effect=lambda t: creds.__setitem__("refresh_token", t)),
+            patch.object(pairing_module, "HTTPClient", _FakeRefreshClient),
+        ):
+            results = await asyncio.gather(
+                pairing_module.refresh_device_tokens(caller_client, stale_access_token="tok-old"),
+                pairing_module.refresh_device_tokens(caller_client, stale_access_token="tok-old"),
+                pairing_module.refresh_device_tokens(caller_client),
+            )
+
+            # Even a staggered late caller passing the old failed token reuses tok-new without POSTing again
+            late_result = await pairing_module.refresh_device_tokens(
+                caller_client,
+                stale_access_token="tok-old",
+            )
+
+        assert len(post_calls) == 1
+        assert post_calls[0] == (
+            "/pairing/refresh",
+            {"device_id": "dev-123", "refresh_token": "ref-old"},
+        )
+        for res in [*results, late_result]:
+            assert res.success is True
+            assert res.device_token == "tok-new"
+            assert res.refresh_token == "ref-new"

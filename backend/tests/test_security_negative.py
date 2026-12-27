@@ -27,7 +27,11 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from backend.app.api.auth import require_csrf, require_csrf_or_origin
+from backend.app.api.auth import (
+    require_csrf,
+    require_csrf_allow_child_view,
+    require_csrf_or_origin,
+)
 from backend.app.api.reports import sanitize_csv_cell
 from backend.app.core.config import PAIRING_CODE_MAX_ATTEMPTS
 from backend.app.main import app as backend_app
@@ -756,11 +760,18 @@ class TestCSRFAndOriginEnforcement:
                 f"Mutating route {method} {route_path} must expose a FastAPI Dependant tree"
             )
 
-            # (a) Static dependency tree audit: must depend on require_csrf recursively
+            # (a) Static dependency tree audit:
+            # POST /auth/logout uses require_csrf_allow_child_view (Origin + CSRF without blocking child-view logout);
+            # all other mutating parent routes must depend on require_csrf.
             dep_calls = self._collect_dependant_calls(dependant)
-            assert require_csrf in dep_calls, (
-                f"UNGUARDED MUTATING ROUTE: {method} {route_path} does not depend on require_csrf!"
-            )
+            if (method, route_path) == ("POST", "/auth/logout"):
+                assert require_csrf_allow_child_view in dep_calls, (
+                    "POST /auth/logout must depend on require_csrf_allow_child_view!"
+                )
+            else:
+                assert require_csrf in dep_calls, (
+                    f"UNGUARDED MUTATING ROUTE: {method} {route_path} does not depend on require_csrf!"
+                )
 
             concrete_url, body = self._materialize_mutating_request(method, route_path, w)
 
@@ -1193,6 +1204,7 @@ class TestDemoSeedScript:
             "POLICY_ED25519_PRIVATE_KEY_B64",
             "POLICY_ED25519_PUBLIC_KEY_B64",
             "POLICY_SIGNING_KEY_ID",
+            "OGK_AES_GCM_KEY",
         ):
             sub_env.pop(key, None)
         sub_env["DATABASE_URL"] = db_url
@@ -1217,7 +1229,9 @@ class TestDemoSeedScript:
         env_1 = parse_env_file(env_file)
         priv_1 = env_1["POLICY_ED25519_PRIVATE_KEY_B64"]
         pub_1 = env_1["POLICY_ED25519_PUBLIC_KEY_B64"]
+        aes_1 = env_1["OGK_AES_GCM_KEY"]
         assert verify_ed25519_keypair_b64(priv_1, pub_1)
+        assert aes_1 and aes_1 not in res_1.stdout
 
         eng = create_engine(db_url)
         try:
@@ -1242,6 +1256,8 @@ class TestDemoSeedScript:
             env_2 = parse_env_file(env_file)
             assert env_2["POLICY_ED25519_PRIVATE_KEY_B64"] == priv_1
             assert env_2["POLICY_ED25519_PUBLIC_KEY_B64"] == pub_1
+            assert env_2["OGK_AES_GCM_KEY"] == aes_1
+            assert aes_1 not in res_2.stdout
             assert f"POLICY_ED25519_PUBLIC_KEY_B64={pub_1}" in res_2.stdout
             assert f'$env:OGK_CHILD_ID = "{child_id_1}"' in res_2.stdout
 

@@ -237,6 +237,7 @@ class TestCommandToAck:
             deadline = time.monotonic() + 5.0
             cmd = None
             while time.monotonic() < deadline:
+                db_session.rollback()
                 cmd = db_session.query(Command).filter(Command.id == command_id).first()
                 if cmd and cmd.status == "acknowledged":
                     break
