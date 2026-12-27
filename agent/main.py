@@ -466,7 +466,7 @@ Examples:
     parser.add_argument(
         "--gui",
         action="store_true",
-        help="Launch desktop companion GUI matching the web dashboard theme",
+        help="Launch ChildView-styled Guardy desktop companion app",
     )
     parser.add_argument(
         "--install-service",
@@ -511,7 +511,7 @@ async def main() -> int:
         print(msg)
         return 0 if ok else 1
 
-    # Desktop companion GUI
+    # ChildView-styled desktop companion app
     if args.gui:
         from agent.tray.gui_app import run_gui
 

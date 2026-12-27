@@ -1,9 +1,19 @@
-"""Desktop GUI companion app for OpenGuard Kids Windows Agent.
+"""Child-facing desktop companion app for OpenGuard Kids Windows Agent.
 
-Mirrors the warm storybook palette of the React Dashboard (cream #FFFDF7,
-sky #E0F2FE/#0EA5E9, amber #FEF3C7/#F59E0B, emerald #10B981, rose #F43F5E)
-using Python's built-in ``tkinter`` so zero extra packages are required on
-Windows 10 IoT LTSC VMs.
+Mirrors the playful storybook design of ``dashboard/src/components/ChildView.jsx``
+and Guardy mascot from ``dashboard/src/components/PlayfulMascot.jsx`` using
+Python's built-in ``tkinter`` (zero extra packages needed on Windows 10 IoT LTSC).
+
+Layout:
+- Header: Kid avatar + "Chào <tên bé>!" + status pill + "Cài đặt" toggle button.
+- Hero Guardy Card: Bear-cloud shield mascot (4 moods), big remaining-time
+  counter, and colorful emerald -> sky -> amber progress bar.
+- "Xin Bố/Mẹ" Card: 2 big toggle buttons (Thêm giờ / Mở trang web), quick-pick
+  chips, reason chips, message input, inline "Gửi ngay" button + feedback banner,
+  and recent sent-request list.
+- Collapsible "Xem lịch sử" section: NT1-NT6 privacy summary + safe status log.
+- Tucked-away "Cài đặt & Ghép đôi" view: backend URL, dev/prod mode, DNS/enforce
+  toggles, pairing form, health check, and Start/Stop Agent control.
 
 Security & Privacy invariants:
 - Only non-sensitive settings are persisted to ``gui_settings.json``.
@@ -26,7 +36,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.config import (
     ENV_DEVELOPMENT,
@@ -44,42 +54,63 @@ from agent.service.pairing import (
     refresh_device_tokens,
     verify_pairing_code,
 )
-from agent.tray.tray_app import (
-    PRIVACY_SUMMARY_TEXT,
-    TrayStatusSnapshot,
-    prompt_request_reason,
-)
+from agent.tray.tray_app import PRIVACY_SUMMARY_TEXT, TrayStatusSnapshot
 
 logger = get_logger("gui_app")
 
-# Web Dashboard storybook color tokens (see dashboard/tailwind.config.js & index.css)
+# Exact ChildView / PlayfulMascot storybook palette tokens
 THEME: Dict[str, str] = {
     "bg_cream": "#FFFDF7",
     "bg_cream_soft": "#FFF9E6",
     "bg_sky": "#E0F2FE",
+    "bg_sky_soft": "#F0F9FF",
     "border_sky": "#7DD3FC",
     "bg_amber": "#FEF3C7",
+    "bg_amber_soft": "#FFFBEB",
     "border_amber": "#FDE68A",
     "bg_emerald": "#D1FAE5",
+    "bg_emerald_soft": "#ECFDF5",
+    "border_emerald": "#6EE7B7",
+    "bg_indigo_soft": "#EEF2FF",
+    "border_indigo": "#C7D2FE",
     "bg_rose": "#FFE4E6",
+    "border_rose": "#FDA4AF",
     "card": "#FFFFFF",
     "ink": "#1E293B",
+    "ink_indigo": "#1E1B4B",
     "ink_muted": "#475569",
     "ink_subtle": "#64748B",
     "sky": "#0EA5E9",
     "sky_dark": "#0369A1",
     "emerald": "#10B981",
-    "emerald_dark": "#047857",
+    "emerald_dark": "#059669",
     "amber": "#F59E0B",
     "amber_dark": "#B45309",
     "rose": "#F43F5E",
     "rose_dark": "#BE123C",
-    "slate_btn": "#E2E8F0",
+    "slate_btn": "#1E293B",
+    "slate_pill": "#E2E8F0",
     "track": "#FEF3C7",
 }
 
+MASCOT_PALETTES: Dict[str, Dict[str, str]] = {
+    "celebrate": {"body": "#FBBF24", "ear": "#F59E0B", "outline": "#D97706", "accent": "#34D399"},
+    "wave": {"body": "#38BDF8", "ear": "#0284C7", "outline": "#0369A1", "accent": "#F59E0B"},
+    "sleepy": {"body": "#A5B4FC", "ear": "#818CF8", "outline": "#4F46E5", "accent": "#FDE047"},
+    "locked": {"body": "#C084FC", "ear": "#9333EA", "outline": "#6D28D9", "accent": "#FBBF24"},
+}
+
+# Exact quick-pick chips mirrored from dashboard/src/components/ChildView.jsx
+EXTRA_TIME_CHIPS: Tuple[str, ...] = ("+15 phút", "+30 phút", "+45 phút")
+DOMAIN_CHIPS: Tuple[str, ...] = ("olm.vn", "vio.edu.vn", "scratch.mit.edu")
+REASON_CHIPS: Tuple[str, ...] = (
+    "Con cần làm nốt bài tập ạ!",
+    "Con đang xem bài giảng trên lớp ạ!",
+    "Cho con chơi thêm một chút nhé Bố/Mẹ!",
+)
+
 PAIRING_CODE_RE = re.compile(r"^[A-Z0-9]{8}$")
-MAX_LOG_LINES = 150
+MAX_LOG_LINES = 120
 UI_QUEUE_POLL_MS = 250
 
 
@@ -116,6 +147,7 @@ class GuiSettings:
     configure_system_dns: bool = False
     enable_tray: bool = True
     device_name: str = ""
+    child_display_name: str = "Bé"
 
     def __post_init__(self) -> None:
         self.backend_url = (self.backend_url or "http://localhost:8000").strip().rstrip("/")
@@ -139,6 +171,7 @@ class GuiSettings:
         self.configure_system_dns = bool(self.configure_system_dns)
         self.enable_tray = bool(self.enable_tray)
         self.device_name = (self.device_name or _default_device_name()).strip()[:40]
+        self.child_display_name = (self.child_display_name or "Bé").strip()[:30] or "Bé"
 
     @classmethod
     def from_agent_config(cls, config: AgentConfig) -> "GuiSettings":
@@ -172,6 +205,7 @@ class GuiSettings:
             configure_system_dns=bool(data.get("configure_system_dns", False)),
             enable_tray=bool(data.get("enable_tray", True)),
             device_name=str(data.get("device_name", "")),
+            child_display_name=str(data.get("child_display_name", "Bé")),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -238,10 +272,7 @@ def validate_pair_inputs(
     pairing_code: Optional[str],
     device_name: Optional[str],
 ) -> Tuple[bool, str, str, str, str]:
-    """Validate and normalize pairing form inputs.
-
-    Returns ``(ok, error_msg, norm_child_id, norm_code, norm_device_name)``.
-    """
+    """Validate and normalize pairing form inputs."""
     cid = (child_id or "").strip()
     code = (pairing_code or "").strip().replace("-", "").replace(" ", "").upper()
     name = (device_name or "").strip()
@@ -263,6 +294,28 @@ def compute_progress_pct(used_minutes: int, quota_minutes: int) -> int:
     return min(100, round((used / quota) * 100))
 
 
+def pick_mascot_mood(snapshot: Optional[TrayStatusSnapshot]) -> str:
+    """Mirror ``ChildView.jsx`` mascot mood selection."""
+    if snapshot is None:
+        return "celebrate"
+    if snapshot.is_locked:
+        return "locked"
+    if snapshot.state == "paused" or snapshot.paused_until is not None:
+        return "sleepy"
+    if snapshot.quota_minutes > 0 and snapshot.remaining_minutes <= 10:
+        return "wave"
+    return "celebrate"
+
+
+def format_request_status_label(status: str) -> str:
+    """Mirror ``ChildView.jsx`` request status labels."""
+    if status == "approved":
+        return "Được đồng ý"
+    if status == "rejected":
+        return "Hẹn lần sau"
+    return "Đang chờ"
+
+
 def format_status_badge(
     snapshot: Optional[TrayStatusSnapshot],
     *,
@@ -273,10 +326,10 @@ def format_status_badge(
     if not paired:
         return "Chưa ghép đôi", THEME["bg_amber"], THEME["amber_dark"]
     if not running:
-        return "Đang dừng", THEME["slate_btn"], THEME["ink"]
+        return "Đang dừng", THEME["slate_pill"], THEME["ink"]
     if snapshot is not None and snapshot.is_locked:
         return "Đang khóa", THEME["bg_rose"], THEME["rose_dark"]
-    if snapshot is not None and snapshot.state == "paused":
+    if snapshot is not None and (snapshot.state == "paused" or snapshot.paused_until is not None):
         return "Tạm dừng", THEME["bg_amber"], THEME["amber_dark"]
     return "Đang bảo vệ", THEME["bg_emerald"], THEME["emerald_dark"]
 
@@ -303,14 +356,58 @@ def _sanitize_log(message: str) -> str:
     return SensitiveDataFilter()._sanitize_string(str(message))
 
 
+def _draw_guardy(canvas: Any, mood: str = "celebrate") -> None:
+    """Draw the Guardy bear-cloud shield mascot matching PlayfulMascot.jsx."""
+    canvas.delete("all")
+    pal = MASCOT_PALETTES.get(mood, MASCOT_PALETTES["celebrate"])
+    cx = 60
+
+    # Soft ground shadow
+    canvas.create_oval(32, 106, 88, 116, fill="#CBD5E1", outline="")
+
+    # Cute round bear ears with cream inner ear
+    canvas.create_oval(18, 14, 44, 40, fill=pal["ear"], outline=pal["outline"], width=1)
+    canvas.create_oval(24, 20, 38, 34, fill=THEME["bg_amber"], outline="")
+    canvas.create_oval(76, 14, 102, 40, fill=pal["ear"], outline=pal["outline"], width=1)
+    canvas.create_oval(82, 20, 96, 34, fill=THEME["bg_amber"], outline="")
+
+    # Shield-cloud guardian body
+    canvas.create_polygon(
+        cx, 17, 83, 20, 96, 33, 98, 55, 90, 79, 75, 96, cx, 105,
+        45, 96, 30, 79, 22, 55, 24, 33, 37, 20,
+        smooth=True, fill=pal["body"], outline=pal["outline"], width=2,
+    )
+
+    # Cream face panel
+    canvas.create_oval(33, 33, 87, 82, fill="#FFFBEB", outline="")
+
+    # Rosy cheeks
+    canvas.create_oval(37, 57, 46, 63, fill="#FDA4AF", outline="")
+    canvas.create_oval(74, 57, 83, 63, fill="#FDA4AF", outline="")
+
+    if mood in ("sleepy", "locked"):
+        # Gentle closed eyes (arcs) + Zzz / moon
+        canvas.create_arc(44, 48, 55, 58, start=200, extent=140, style="arc", outline=THEME["ink"], width=2)
+        canvas.create_arc(65, 48, 76, 58, start=200, extent=140, style="arc", outline=THEME["ink"], width=2)
+        canvas.create_arc(54, 61, 66, 70, start=200, extent=140, style="arc", outline=THEME["ink"], width=2)
+        canvas.create_text(98, 22, text="zZ", fill="#6366F1", font=("Segoe UI", 11, "bold"))
+    else:
+        # Sparkling happy eyes
+        canvas.create_oval(44, 45, 54, 56, fill=THEME["ink"], outline="")
+        canvas.create_oval(49, 47, 52, 50, fill="#FFFFFF", outline="")
+        canvas.create_oval(66, 45, 76, 56, fill=THEME["ink"], outline="")
+        canvas.create_oval(71, 47, 74, 50, fill="#FFFFFF", outline="")
+        # Big cheerful smile
+        canvas.create_arc(51, 56, 69, 71, start=190, extent=160, style="arc", outline=THEME["ink"], width=2)
+        # Twinkling sparkles matching celebrate/wave moods
+        canvas.create_text(14, 48, text="✦", fill=pal["accent"], font=("Segoe UI", 12, "bold"))
+        canvas.create_text(106, 46, text="✦", fill=pal["accent"], font=("Segoe UI", 12, "bold"))
+
+
 class _AgentWorker:
     """Runs ``agent.main.run_agent`` in a background daemon thread with its own event loop."""
 
-    def __init__(
-        self,
-        *,
-        on_event: Callable[[str, Any], None],
-    ) -> None:
+    def __init__(self, *, on_event: Callable[[str, Any], None]) -> None:
         self._on_event = on_event
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -372,7 +469,7 @@ class _AgentWorker:
                     )
                 )
                 if exit_code != 0:
-                    _log_cb(f"Agent dừng với mã lỗi {exit_code}. Kiểm tra tab Cài đặt.")
+                    _log_cb(f"Agent dừng với mã lỗi {exit_code}. Kiểm tra mục Cài đặt.")
                 else:
                     _log_cb("Agent đã dừng an toàn (đã khôi phục DNS nếu có).")
             except Exception as exc:
@@ -410,24 +507,27 @@ class _AgentWorker:
 
 
 def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
-    """Launch the OpenGuard Kids storybook-styled desktop companion window."""
+    """Launch the ChildView-styled OpenGuard Kids desktop companion app."""
     import tkinter as tk
-    from tkinter import messagebox, scrolledtext, ttk
+    from tkinter import messagebox, scrolledtext
 
     base_config = initial_config or AgentConfig.from_env()
     settings = load_gui_settings(fallback_config=base_config)
 
     root = tk.Tk()
-    root.title("OpenGuard Kids — Trợ lý máy tính")
-    root.geometry("540x700")
-    root.minsize(490, 620)
-    root.configure(bg=THEME["bg_cream"])
+    root.title("OpenGuard Kids — Guardy của bé")
+    root.geometry("560x740")
+    root.minsize(480, 600)
+    root.configure(bg=THEME["bg_sky_soft"])
 
     ui_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
     state: Dict[str, Any] = {
         "paired": False,
         "snapshot": None,
-        "last_health": None,
+        "view": "child",
+        "req_type": "extra_time",
+        "show_history": False,
+        "sent_requests": [],  # List[Dict[str, str]]
     }
 
     def _enqueue(kind: str, payload: Any) -> None:
@@ -435,7 +535,11 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
 
     worker = _AgentWorker(on_event=_enqueue)
 
-    # Tkinter variables bound to Settings form
+    # Bound Tk variables
+    v_child_name = tk.StringVar(value=settings.child_display_name)
+    v_req_value = tk.StringVar(value=EXTRA_TIME_CHIPS[0])
+    v_req_reason = tk.StringVar(value="")
+
     v_backend = tk.StringVar(value=settings.backend_url)
     v_env = tk.StringVar(value=settings.env)
     v_allow_dev = tk.BooleanVar(value=settings.allow_checksum_only_dev)
@@ -470,19 +574,15 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
             configure_system_dns=v_sys_dns.get(),
             enable_tray=v_tray.get(),
             device_name=v_device_name.get(),
+            child_display_name=v_child_name.get(),
         )
 
-    def _make_card(parent: tk.Widget, *, bg: str = THEME["card"], border: str = THEME["border_amber"], padx: int = 16, pady: int = 14) -> tk.Frame:
+    def _card(parent: tk.Widget, *, bg: str = THEME["card"], border: str = THEME["border_amber"], padx: int = 18, pady: int = 16) -> tk.Frame:
         return tk.Frame(
-            parent,
-            bg=bg,
-            highlightbackground=border,
-            highlightthickness=2,
-            padx=padx,
-            pady=pady,
+            parent, bg=bg, highlightbackground=border, highlightthickness=2, padx=padx, pady=pady
         )
 
-    def _make_toy_button(parent: tk.Widget, text: str, command: Callable[[], None], *, bg: str, fg: str = "#FFFFFF", active_bg: str = "", font_size: int = 10, pady: int = 8) -> tk.Button:
+    def _btn(parent: tk.Widget, text: str, command: Callable[[], None], *, bg: str, fg: str = "#FFFFFF", active_bg: str = "", font_size: int = 10, pady: int = 8, padx: int = 14) -> tk.Button:
         return tk.Button(
             parent,
             text=text,
@@ -495,170 +595,135 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
             bd=0,
             cursor="hand2",
             font=("Segoe UI", font_size, "bold"),
-            padx=14,
+            padx=padx,
             pady=pady,
         )
 
-    def _draw_shield(canvas: tk.Canvas) -> None:
-        canvas.create_oval(2, 2, 46, 46, fill=THEME["sky"], outline=THEME["sky_dark"], width=2)
-        canvas.create_polygon(
-            24, 10, 35, 15, 34, 28, 24, 38, 14, 28, 13, 15,
-            fill="#FFFFFF", outline="#E0F2FE", width=1,
-        )
-        canvas.create_line(19, 24, 23, 28, 30, 19, fill=THEME["emerald"], width=3, capstyle=tk.ROUND, joinstyle=tk.ROUND)
-
-    # ---------------- Header ----------------
-    header = tk.Frame(root, bg=THEME["bg_cream"], padx=18, pady=12)
+    # ---------------- Header (matches ChildView.jsx) ----------------
+    header = tk.Frame(root, bg=THEME["card"], highlightbackground=THEME["border_amber"], highlightthickness=1, padx=16, pady=10)
     header.pack(fill=tk.X)
 
-    shield_canvas = tk.Canvas(header, width=48, height=48, bg=THEME["bg_cream"], highlightthickness=0)
-    shield_canvas.pack(side=tk.LEFT, padx=(0, 12))
-    _draw_shield(shield_canvas)
+    avatar_canvas = tk.Canvas(header, width=38, height=38, bg=THEME["card"], highlightthickness=0)
+    avatar_canvas.pack(side=tk.LEFT, padx=(0, 10))
+    avatar_initial_id = [None]
 
-    title_box = tk.Frame(header, bg=THEME["bg_cream"])
-    title_box.pack(side=tk.LEFT, fill=tk.X, expand=True)
-    tk.Label(
-        title_box,
-        text="OpenGuard Kids",
-        bg=THEME["bg_cream"],
+    def _draw_avatar() -> None:
+        avatar_canvas.delete("all")
+        avatar_canvas.create_oval(2, 2, 36, 36, fill=THEME["bg_sky"], outline=THEME["sky"], width=2)
+        name = (v_child_name.get() or "B").strip()
+        avatar_initial_id[0] = avatar_canvas.create_text(
+            19, 19, text=name[0].upper(), fill=THEME["sky_dark"], font=("Segoe UI", 13, "bold")
+        )
+
+    _draw_avatar()
+
+    lbl_greeting = tk.Label(
+        header,
+        text=f"Chào {v_child_name.get()}!",
+        bg=THEME["card"],
         fg=THEME["ink"],
-        font=("Segoe UI", 16, "bold"),
-    ).pack(anchor="w")
-    tk.Label(
-        title_box,
-        text="Trợ lý bảo vệ trên máy tính của bé",
-        bg=THEME["bg_cream"],
-        fg=THEME["ink_muted"],
-        font=("Segoe UI", 9),
-    ).pack(anchor="w")
+        font=("Segoe UI", 14, "bold"),
+    )
+    lbl_greeting.pack(side=tk.LEFT)
+
+    def _toggle_view() -> None:
+        if state["view"] == "child":
+            state["view"] = "settings"
+            child_scroll_wrap.pack_forget()
+            settings_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
+            btn_nav.configure(text="← Góc của Bé")
+        else:
+            state["view"] = "child"
+            settings_frame.pack_forget()
+            child_scroll_wrap.pack(fill=tk.BOTH, expand=True)
+            btn_nav.configure(text="Cài đặt")
+            lbl_greeting.configure(text=f"Chào {v_child_name.get().strip() or 'Bé'}!")
+            _draw_avatar()
+
+    btn_nav = _btn(header, "Cài đặt", _toggle_view, bg=THEME["slate_btn"], active_bg="#0F172A", font_size=9, pady=6, padx=12)
+    btn_nav.pack(side=tk.RIGHT)
 
     badge_lbl = tk.Label(
         header,
         text="Đang kiểm tra...",
         bg=THEME["bg_amber"],
         fg=THEME["amber_dark"],
-        font=("Segoe UI", 9, "bold"),
-        padx=12,
-        pady=5,
+        font=("Segoe UI", 8, "bold"),
+        padx=10,
+        pady=4,
     )
-    badge_lbl.pack(side=tk.RIGHT)
-
-    # ---------------- Notebook tabs styled warmly ----------------
-    style = ttk.Style(root)
-    try:
-        style.theme_use("clam")
-    except Exception:
-        pass
-    style.configure("OGK.TNotebook", background=THEME["bg_cream"], borderwidth=0)
-    style.configure(
-        "OGK.TNotebook.Tab",
-        background=THEME["bg_amber"],
-        foreground=THEME["ink"],
-        padding=(18, 8),
-        font=("Segoe UI", 10, "bold"),
-        borderwidth=0,
-    )
-    style.map(
-        "OGK.TNotebook.Tab",
-        background=[("selected", THEME["sky"])],
-        foreground=[("selected", "#FFFFFF")],
-    )
-
-    notebook = ttk.Notebook(root, style="OGK.TNotebook")
-    notebook.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 14))
-
-    tab_home = tk.Frame(notebook, bg=THEME["bg_cream"], padx=4, pady=10)
-    tab_setup = tk.Frame(notebook, bg=THEME["bg_cream"], padx=4, pady=10)
-    notebook.add(tab_home, text="Tổng quan")
-    notebook.add(tab_setup, text="Cài đặt & Ghép đôi")
+    badge_lbl.pack(side=tk.RIGHT, padx=(0, 8))
 
     # ================================================================
-    # TAB 1: TỔNG QUAN (Kid-friendly + 1-click controls)
+    # VIEW 1: CHILD VIEW (matches dashboard/src/components/ChildView.jsx)
     # ================================================================
-    hero = _make_card(tab_home, bg=THEME["bg_sky"], border=THEME["border_sky"], padx=18, pady=16)
-    hero.pack(fill=tk.X, pady=(0, 10))
+    child_scroll_wrap = tk.Frame(root, bg=THEME["bg_sky_soft"])
+    child_scroll_wrap.pack(fill=tk.BOTH, expand=True)
 
-    hero_top = tk.Frame(hero, bg=THEME["bg_sky"])
-    hero_top.pack(fill=tk.X)
-    tk.Label(
-        hero_top,
-        text="Thời gian còn lại hôm nay",
-        bg=THEME["bg_sky"],
-        fg=THEME["sky_dark"],
-        font=("Segoe UI", 10, "bold"),
-    ).pack(side=tk.LEFT)
-    lbl_online = tk.Label(
-        hero_top,
-        text="● Chưa kết nối",
-        bg=THEME["bg_sky"],
-        fg=THEME["ink_subtle"],
-        font=("Segoe UI", 9, "bold"),
-    )
-    lbl_online.pack(side=tk.RIGHT)
+    cv = tk.Canvas(child_scroll_wrap, bg=THEME["bg_sky_soft"], highlightthickness=0)
+    scrollbar = tk.Scrollbar(child_scroll_wrap, orient=tk.VERTICAL, command=cv.yview)
+    child_inner = tk.Frame(cv, bg=THEME["bg_sky_soft"], padx=18, pady=16)
 
-    lbl_remaining = tk.Label(
+    child_window = cv.create_window((0, 0), window=child_inner, anchor="nw")
+    cv.configure(yscrollcommand=scrollbar.set)
+    cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+    child_inner.bind("<Configure>", lambda _e: cv.configure(scrollregion=cv.bbox("all")))
+    cv.bind("<Configure>", lambda e: cv.itemconfigure(child_window, width=e.width))
+
+    # --- Hero Guardy Card ---
+    hero = _card(child_inner, bg=THEME["card"], border=THEME["border_amber"], padx=20, pady=18)
+    hero.pack(fill=tk.X, pady=(0, 14))
+
+    mascot_canvas = tk.Canvas(hero, width=120, height=118, bg=THEME["card"], highlightthickness=0)
+    mascot_canvas.pack(pady=(0, 4))
+    _draw_guardy(mascot_canvas, "celebrate")
+
+    lbl_hero_title = tk.Label(
         hero,
-        text="-- phút",
-        bg=THEME["bg_sky"],
-        fg=THEME["ink"],
-        font=("Segoe UI", 28, "bold"),
-    )
-    lbl_remaining.pack(anchor="w", pady=(6, 4))
-
-    progress_canvas = tk.Canvas(hero, height=14, bg=THEME["bg_sky"], highlightthickness=0)
-    progress_canvas.pack(fill=tk.X, pady=(2, 6))
-
-    lbl_usage_sub = tk.Label(
-        hero,
-        text="Đã dùng 0 / 0 phút · Bấm 'Bắt đầu bảo vệ' để đồng bộ chính sách",
-        bg=THEME["bg_sky"],
-        fg=THEME["ink_muted"],
-        font=("Segoe UI", 9),
-    )
-    lbl_usage_sub.pack(anchor="w")
-
-    def _draw_progress(pct: int, locked: bool = False) -> None:
-        progress_canvas.delete("all")
-        w = max(progress_canvas.winfo_width(), 400)
-        progress_canvas.create_rectangle(0, 2, w, 12, fill=THEME["card"], outline=THEME["border_sky"], width=1)
-        fill_w = int((max(0, min(100, pct)) / 100) * w)
-        if fill_w > 0:
-            color = THEME["rose"] if locked or pct >= 90 else THEME["emerald"] if pct < 70 else THEME["amber"]
-            progress_canvas.create_rectangle(0, 2, fill_w, 12, fill=color, outline="")
-
-    # Control Card
-    ctrl_card = _make_card(tab_home)
-    ctrl_card.pack(fill=tk.X, pady=(0, 10))
-    tk.Label(
-        ctrl_card,
-        text="Điều khiển Agent",
+        text="Sẵn sàng cùng Guardy!",
         bg=THEME["card"],
         fg=THEME["ink"],
-        font=("Segoe UI", 11, "bold"),
-    ).pack(anchor="w", pady=(0, 6))
+        font=("Segoe UI", 19, "bold"),
+        wraplength=440,
+        justify=tk.CENTER,
+    )
+    lbl_hero_title.pack(pady=(2, 2))
 
-    toggles = tk.Frame(ctrl_card, bg=THEME["card"])
-    toggles.pack(fill=tk.X, pady=(0, 10))
-    tk.Checkbutton(
-        toggles, text="Chặn app (--enforce)", variable=v_enforce,
-        bg=THEME["card"], fg=THEME["ink"], selectcolor=THEME["bg_cream_soft"], font=("Segoe UI", 9),
-    ).grid(row=0, column=0, sticky="w", padx=(0, 14))
-    tk.Checkbutton(
-        toggles, text="Lọc DNS cục bộ", variable=v_dns,
-        bg=THEME["card"], fg=THEME["ink"], selectcolor=THEME["bg_cream_soft"], font=("Segoe UI", 9),
-    ).grid(row=0, column=1, sticky="w")
-    tk.Checkbutton(
-        toggles, text="Đổi DNS Windows (Admin)", variable=v_sys_dns,
-        bg=THEME["card"], fg=THEME["ink"], selectcolor=THEME["bg_cream_soft"], font=("Segoe UI", 9),
-    ).grid(row=1, column=0, sticky="w", padx=(0, 14), pady=(4, 0))
-    tk.Checkbutton(
-        toggles, text="Hiện icon khay hệ thống", variable=v_tray,
-        bg=THEME["card"], fg=THEME["ink"], selectcolor=THEME["bg_cream_soft"], font=("Segoe UI", 9),
-    ).grid(row=1, column=1, sticky="w", pady=(4, 0))
+    lbl_hero_sub = tk.Label(
+        hero,
+        text="Đã dùng 0 / 0 phút · Nhấn Bắt đầu để đồng bộ cùng Bố/Mẹ",
+        bg=THEME["card"],
+        fg=THEME["ink_muted"],
+        font=("Segoe UI", 9, "bold"),
+        wraplength=440,
+        justify=tk.CENTER,
+    )
+    lbl_hero_sub.pack(pady=(0, 10))
 
-    btn_row = tk.Frame(ctrl_card, bg=THEME["card"])
-    btn_row.pack(fill=tk.X)
+    # Colorful rounded-feel progress bar (emerald -> sky -> amber)
+    progress_canvas = tk.Canvas(hero, height=20, bg=THEME["card"], highlightthickness=0)
+    progress_canvas.pack(fill=tk.X, pady=(0, 10))
 
+    def _draw_progress(pct: int) -> None:
+        progress_canvas.delete("all")
+        w = max(progress_canvas.winfo_width(), 380)
+        progress_canvas.create_rectangle(0, 2, w, 18, fill=THEME["bg_amber"], outline=THEME["border_amber"], width=1)
+        fill_w = int((max(0, min(100, pct)) / 100) * (w - 4))
+        if fill_w > 0:
+            # 3-stop storybook gradient simulation
+            seg1 = min(fill_w, int((w - 4) * 0.45))
+            seg2 = max(0, min(fill_w - seg1, int((w - 4) * 0.35)))
+            seg3 = max(0, fill_w - seg1 - seg2)
+            if seg1 > 0:
+                progress_canvas.create_rectangle(2, 4, 2 + seg1, 16, fill="#34D399", outline="")
+            if seg2 > 0:
+                progress_canvas.create_rectangle(2 + seg1, 4, 2 + seg1 + seg2, 16, fill="#38BDF8", outline="")
+            if seg3 > 0:
+                progress_canvas.create_rectangle(2 + seg1 + seg2, 4, 2 + seg1 + seg2 + seg3, 16, fill="#FBBF24", outline="")
+
+    # Compact Start / Stop pill directly inside Hero Card for 1-click VM launch
     def _on_toggle_agent() -> None:
         if worker.is_running:
             _append_log("Đang gửi lệnh dừng Agent...")
@@ -669,10 +734,11 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
         if not state["paired"]:
             messagebox.showinfo(
                 "Chưa ghép đôi",
-                "Hãy mở tab 'Cài đặt & Ghép đôi' để ghép đôi thiết bị trước khi chạy Agent.",
+                "Nhờ Bố/Mẹ mở mục 'Cài đặt' ở góc trên phải để ghép đôi máy tính trước nhé!",
                 parent=root,
             )
-            notebook.select(tab_setup)
+            if state["view"] != "settings":
+                _toggle_view()
             return
 
         cur = _collect_settings()
@@ -680,88 +746,287 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
             cur.to_agent_config(base_config=base_config).validate_for_operation()
         except ValueError as exc:
             messagebox.showwarning("Thiếu cấu hình bảo mật", str(exc), parent=root)
-            notebook.select(tab_setup)
+            if state["view"] != "settings":
+                _toggle_view()
             return
 
         save_gui_settings(cur)
-        btn_start.configure(text="Dừng Agent", bg=THEME["rose"], activebackground=THEME["rose_dark"])
+        btn_start.configure(text="Dừng bảo vệ", bg=THEME["rose"], activebackground=THEME["rose_dark"])
         _refresh_badge()
         worker.start(cur, base_config)
 
-    btn_start = _make_toy_button(
-        btn_row,
-        "Bắt đầu bảo vệ",
+    btn_start = _btn(
+        hero,
+        "▶  Bắt đầu bảo vệ",
         _on_toggle_agent,
         bg=THEME["emerald"],
         active_bg=THEME["emerald_dark"],
-        font_size=11,
-        pady=10,
+        font_size=10,
+        pady=8,
     )
-    btn_start.pack(fill=tk.X)
+    btn_start.pack()
 
-    # Kid Request Card (NT3 + NT6 transparency)
-    kid_card = _make_card(tab_home, bg=THEME["bg_cream_soft"], border=THEME["border_amber"])
-    kid_card.pack(fill=tk.X, pady=(0, 10))
+    # --- "Xin Bố/Mẹ" Card (exact match to ChildView.jsx) ---
+    ask_card = _card(child_inner, bg=THEME["card"], border=THEME["border_sky"], padx=18, pady=16)
+    ask_card.pack(fill=tk.X, pady=(0, 12))
+
     tk.Label(
-        kid_card,
-        text="Góc của bé & Minh bạch",
-        bg=THEME["bg_cream_soft"],
+        ask_card,
+        text="✨  Xin Bố/Mẹ",
+        bg=THEME["card"],
         fg=THEME["ink"],
+        font=("Segoe UI", 12, "bold"),
+    ).pack(anchor="w", pady=(0, 10))
+
+    # 2 big toggle buttons: Thêm giờ | Mở trang web
+    type_row = tk.Frame(ask_card, bg=THEME["card"])
+    type_row.pack(fill=tk.X, pady=(0, 10))
+
+    chips_frame = tk.Frame(ask_card, bg=THEME["card"])
+    chips_frame.pack(fill=tk.X, pady=(0, 6))
+
+    domain_entry_wrap = tk.Frame(ask_card, bg=THEME["card"])
+    tk.Entry(
+        domain_entry_wrap,
+        textvariable=v_req_value,
         font=("Segoe UI", 10, "bold"),
-    ).pack(anchor="w", pady=(0, 8))
+        bg=THEME["bg_cream"],
+        fg=THEME["ink"],
+        relief=tk.SOLID,
+        bd=1,
+    ).pack(fill=tk.X, ipady=5)
 
-    kid_btns = tk.Frame(kid_card, bg=THEME["bg_cream_soft"])
-    kid_btns.pack(fill=tk.X)
-
-    def _handle_kid_request(req_type: str) -> None:
-        if not worker.is_running:
-            messagebox.showinfo(
-                "Agent chưa chạy",
-                "Hãy bấm 'Bắt đầu bảo vệ' để gửi yêu cầu tới phụ huynh.",
-                parent=root,
+    def _render_value_chips() -> None:
+        for child in chips_frame.winfo_children():
+            child.destroy()
+        items = EXTRA_TIME_CHIPS if state["req_type"] == "extra_time" else DOMAIN_CHIPS
+        for val in items:
+            active = v_req_value.get() == val
+            b = tk.Button(
+                chips_frame,
+                text=val,
+                command=lambda v=val: (v_req_value.set(v), _render_value_chips()),
+                bg=THEME["sky"] if active else THEME["bg_amber"],
+                fg="#FFFFFF" if active else THEME["ink"],
+                activebackground=THEME["sky_dark"],
+                activeforeground="#FFFFFF",
+                relief=tk.FLAT,
+                bd=0,
+                cursor="hand2",
+                font=("Segoe UI", 9, "bold"),
+                padx=11,
+                pady=5,
             )
-            return
-        res = prompt_request_reason(req_type, headless=False)
-        if not res:
-            return
-        value, reason = res
-        if worker.submit_request(req_type, value, reason):
-            _append_log(f"Đã gửi yêu cầu ({req_type}) tới phụ huynh.")
-            messagebox.showinfo("Đã gửi", "Phụ huynh sẽ nhận được yêu cầu sớm nhất!", parent=root)
+            b.pack(side=tk.LEFT, padx=(0, 6), pady=2)
+        if state["req_type"] == "false_positive":
+            domain_entry_wrap.pack(fill=tk.X, pady=(0, 8), after=chips_frame)
         else:
-            messagebox.showwarning("Chưa sẵn sàng", "Agent chưa kết nối xong, vui lòng thử lại sau vài giây.", parent=root)
+            domain_entry_wrap.pack_forget()
 
-    def _show_privacy() -> None:
-        messagebox.showinfo("Ứng dụng này ghi nhận gì?", PRIVACY_SUMMARY_TEXT, parent=root)
+    def _select_req_type(rtype: str) -> None:
+        state["req_type"] = rtype
+        if rtype == "extra_time":
+            v_req_value.set(EXTRA_TIME_CHIPS[0])
+            btn_type_time.configure(bg=THEME["bg_sky"], fg=THEME["sky_dark"], highlightbackground=THEME["sky"])
+            btn_type_web.configure(bg="#F8FAFC", fg=THEME["ink_muted"], highlightbackground="#E2E8F0")
+        else:
+            v_req_value.set(DOMAIN_CHIPS[0])
+            btn_type_web.configure(bg=THEME["bg_amber"], fg=THEME["amber_dark"], highlightbackground=THEME["amber"])
+            btn_type_time.configure(bg="#F8FAFC", fg=THEME["ink_muted"], highlightbackground="#E2E8F0")
+        _render_value_chips()
 
-    _make_toy_button(
-        kid_btns, "Xin thêm 15p", lambda: _handle_kid_request("extra_time"),
-        bg=THEME["amber"], active_bg=THEME["amber_dark"], font_size=9, pady=7,
-    ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-    _make_toy_button(
-        kid_btns, "Báo chặn nhầm", lambda: _handle_kid_request("false_positive"),
-        bg=THEME["sky"], active_bg=THEME["sky_dark"], font_size=9, pady=7,
-    ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-    _make_toy_button(
-        kid_btns, "Dữ liệu ghi nhận", _show_privacy,
-        bg="#334155", active_bg="#0F172A", font_size=9, pady=7,
-    ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+    btn_type_time = tk.Button(
+        type_row,
+        text="⏰  Thêm giờ",
+        command=lambda: _select_req_type("extra_time"),
+        bg=THEME["bg_sky"],
+        fg=THEME["sky_dark"],
+        relief=tk.FLAT,
+        highlightbackground=THEME["sky"],
+        highlightthickness=2,
+        cursor="hand2",
+        font=("Segoe UI", 10, "bold"),
+        pady=9,
+    )
+    btn_type_time.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
-    # Log Card
-    log_card = _make_card(tab_home, padx=12, pady=10)
-    log_card.pack(fill=tk.BOTH, expand=True)
+    btn_type_web = tk.Button(
+        type_row,
+        text="🌐  Mở trang web",
+        command=lambda: _select_req_type("false_positive"),
+        bg="#F8FAFC",
+        fg=THEME["ink_muted"],
+        relief=tk.FLAT,
+        highlightbackground="#E2E8F0",
+        highlightthickness=2,
+        cursor="hand2",
+        font=("Segoe UI", 10, "bold"),
+        pady=9,
+    )
+    btn_type_web.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    _render_value_chips()
+
+    # Reason quick-pick chips
+    reason_chips_frame = tk.Frame(ask_card, bg=THEME["card"])
+    reason_chips_frame.pack(fill=tk.X, pady=(6, 6))
+
+    def _render_reason_chips() -> None:
+        for child in reason_chips_frame.winfo_children():
+            child.destroy()
+        for idx, text in enumerate(REASON_CHIPS):
+            active = v_req_reason.get() == text
+            b = tk.Button(
+                reason_chips_frame,
+                text=text,
+                command=lambda t=text: (v_req_reason.set(t), _render_reason_chips()),
+                bg=THEME["emerald"] if active else "#F8FAFC",
+                fg="#FFFFFF" if active else THEME["ink_muted"],
+                activebackground=THEME["emerald_dark"],
+                activeforeground="#FFFFFF",
+                relief=tk.FLAT,
+                cursor="hand2",
+                font=("Segoe UI", 8, "bold"),
+                padx=8,
+                pady=4,
+            )
+            b.pack(anchor="w", pady=2)
+
+    _render_reason_chips()
+
     tk.Label(
-        log_card,
-        text="Nhật ký hoạt động (chỉ trạng thái an toàn)",
+        ask_card,
+        text="Viết lời nhắn gửi Bố/Mẹ:",
         bg=THEME["card"],
         fg=THEME["ink_subtle"],
-        font=("Segoe UI", 9, "bold"),
-    ).pack(anchor="w", pady=(0, 4))
+        font=("Segoe UI", 8, "bold"),
+    ).pack(anchor="w", pady=(4, 2))
+    tk.Entry(
+        ask_card,
+        textvariable=v_req_reason,
+        font=("Segoe UI", 10),
+        bg=THEME["bg_cream"],
+        fg=THEME["ink"],
+        relief=tk.SOLID,
+        bd=1,
+    ).pack(fill=tk.X, ipady=6, pady=(0, 10))
 
+    lbl_feedback = tk.Label(
+        ask_card,
+        text="",
+        bg=THEME["card"],
+        fg=THEME["emerald_dark"],
+        font=("Segoe UI", 9, "bold"),
+        wraplength=420,
+        justify=tk.LEFT,
+    )
+
+    sent_list_frame = tk.Frame(ask_card, bg=THEME["card"])
+
+    def _render_sent_requests() -> None:
+        for child in sent_list_frame.winfo_children():
+            child.destroy()
+        recent: List[Dict[str, str]] = state["sent_requests"][:3]
+        if not recent:
+            sent_list_frame.pack_forget()
+            return
+        sent_list_frame.pack(fill=tk.X, pady=(8, 0))
+        for item in recent:
+            row = tk.Frame(
+                sent_list_frame,
+                bg=THEME["bg_cream"],
+                highlightbackground=THEME["border_amber"],
+                highlightthickness=1,
+                padx=10,
+                pady=6,
+            )
+            row.pack(fill=tk.X, pady=2)
+            tk.Label(
+                row,
+                text=f"{item['value']}: “{item['reason']}”",
+                bg=THEME["bg_cream"],
+                fg=THEME["ink"],
+                font=("Segoe UI", 8, "bold"),
+                anchor="w",
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+            tk.Label(
+                row,
+                text=format_request_status_label(item["status"]),
+                bg=THEME["bg_amber"],
+                fg=THEME["amber_dark"],
+                font=("Segoe UI", 8, "bold"),
+                padx=8,
+                pady=2,
+            ).pack(side=tk.RIGHT)
+
+    def _show_feedback(kind: str, text: str) -> None:
+        if kind == "success":
+            lbl_feedback.configure(bg=THEME["bg_emerald_soft"], fg=THEME["emerald_dark"], text=f"✓  {text}", padx=10, pady=6)
+        else:
+            lbl_feedback.configure(bg=THEME["bg_rose"], fg=THEME["rose_dark"], text=f"!  {text}", padx=10, pady=6)
+        lbl_feedback.pack(fill=tk.X, pady=(8, 0))
+
+    def _on_send_request() -> None:
+        val = v_req_value.get().strip()
+        rsn = v_req_reason.get().strip()
+        if len(rsn) < 3 or not val:
+            _show_feedback("error", "Bé chọn mục và viết ít nhất 3 ký tự lời nhắn cho Bố/Mẹ nhé!")
+            return
+        if not worker.is_running:
+            _show_feedback("error", "Nhờ Bố/Mẹ bấm 'Bắt đầu bảo vệ' để gửi lời nhắn nha!")
+            return
+        if worker.submit_request(state["req_type"], val, rsn):
+            state["sent_requests"].insert(0, {"value": val, "reason": rsn, "status": "pending"})
+            v_req_reason.set("")
+            _render_reason_chips()
+            _render_sent_requests()
+            _show_feedback("success", "Đã gửi lời nhắn tới Bố/Mẹ rồi nhé!")
+            _append_log(f"Đã gửi yêu cầu ({state['req_type']}): {val}")
+        else:
+            _show_feedback("error", "Guardy đang kết nối tới máy chủ, thử lại sau vài giây nhé!")
+
+    _btn(
+        ask_card,
+        "✉  Gửi ngay",
+        _on_send_request,
+        bg=THEME["sky"],
+        active_bg=THEME["sky_dark"],
+        font_size=10,
+        pady=9,
+    ).pack(fill=tk.X)
+
+    # --- Collapsible "Xem lịch sử" & Minh bạch (matches ChildView.jsx) ---
+    history_card = _card(child_inner, bg=THEME["card"], border=THEME["border_amber"], padx=14, pady=12)
+
+    tk.Label(
+        history_card,
+        text="🛡  Guardy ghi nhận gì về em?",
+        bg=THEME["card"],
+        fg=THEME["emerald_dark"],
+        font=("Segoe UI", 10, "bold"),
+    ).pack(anchor="w", pady=(0, 4))
+    tk.Label(
+        history_card,
+        text=PRIVACY_SUMMARY_TEXT,
+        bg=THEME["bg_emerald_soft"],
+        fg=THEME["ink"],
+        font=("Segoe UI", 8),
+        justify=tk.LEFT,
+        padx=10,
+        pady=8,
+    ).pack(fill=tk.X, pady=(0, 8))
+
+    tk.Label(
+        history_card,
+        text="Nhật ký trạng thái an toàn:",
+        bg=THEME["card"],
+        fg=THEME["ink_subtle"],
+        font=("Segoe UI", 8, "bold"),
+    ).pack(anchor="w", pady=(0, 2))
     log_box = scrolledtext.ScrolledText(
-        log_card,
-        height=7,
-        font=("Consolas", 9),
+        history_card,
+        height=6,
+        font=("Consolas", 8),
         bg=THEME["bg_cream"],
         fg=THEME["ink"],
         relief=tk.FLAT,
@@ -781,109 +1046,116 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
         log_box.see(tk.END)
         log_box.configure(state=tk.DISABLED)
 
-    # ================================================================
-    # TAB 2: CÀI ĐẶT & GHÉP ĐÔI
-    # ================================================================
-    conn_card = _make_card(tab_setup, padx=14, pady=12)
-    conn_card.pack(fill=tk.X, pady=(0, 10))
-    tk.Label(
-        conn_card,
-        text="1. Kết nối Backend & Bảo mật",
+    def _toggle_history() -> None:
+        state["show_history"] = not state["show_history"]
+        if state["show_history"]:
+            history_card.pack(fill=tk.X, pady=(8, 4))
+            btn_history.configure(text="Ẩn lịch sử  ▲")
+        else:
+            history_card.pack_forget()
+            btn_history.configure(text="Xem lịch sử  ▼")
+
+    btn_history = tk.Button(
+        child_inner,
+        text="Xem lịch sử  ▼",
+        command=_toggle_history,
         bg=THEME["card"],
-        fg=THEME["ink"],
-        font=("Segoe UI", 10, "bold"),
-    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        fg=THEME["ink_muted"],
+        activebackground=THEME["bg_amber_soft"],
+        relief=tk.FLAT,
+        highlightbackground=THEME["border_amber"],
+        highlightthickness=1,
+        cursor="hand2",
+        font=("Segoe UI", 9, "bold"),
+        padx=18,
+        pady=7,
+    )
+    btn_history.pack(pady=(2, 6))
 
-    tk.Label(conn_card, text="Backend URL:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w")
-    tk.Entry(conn_card, textvariable=v_backend, font=("Segoe UI", 9)).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=2)
+    # ================================================================
+    # VIEW 2: SETTINGS & PAIRING (for Parent / VM setup)
+    # ================================================================
+    settings_frame = tk.Frame(root, bg=THEME["bg_sky_soft"])
 
-    tk.Label(conn_card, text="Môi trường:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w")
+    conn_card = _card(settings_frame, padx=14, pady=12)
+    conn_card.pack(fill=tk.X, pady=(0, 10))
+    tk.Label(conn_card, text="1. Kết nối Backend & Tùy chọn bảo vệ", bg=THEME["card"], fg=THEME["ink"], font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+
+    tk.Label(conn_card, text="Tên hiển thị của bé:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w")
+    tk.Entry(conn_card, textvariable=v_child_name, font=("Segoe UI", 9)).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=2)
+
+    tk.Label(conn_card, text="Backend URL:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w")
+    tk.Entry(conn_card, textvariable=v_backend, font=("Segoe UI", 9)).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=2)
+
+    tk.Label(conn_card, text="Môi trường:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=3, column=0, sticky="w")
     env_row = tk.Frame(conn_card, bg=THEME["card"])
-    env_row.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=2)
+    env_row.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=2)
     tk.Radiobutton(env_row, text="development", variable=v_env, value=ENV_DEVELOPMENT, bg=THEME["card"]).pack(side=tk.LEFT)
     tk.Radiobutton(env_row, text="production", variable=v_env, value=ENV_PRODUCTION, bg=THEME["card"]).pack(side=tk.LEFT, padx=(8, 0))
 
-    tk.Checkbutton(
-        conn_card,
-        text="Cho phép checksum-only (CHỈ khi development)",
-        variable=v_allow_dev,
-        bg=THEME["card"], fg=THEME["ink"], font=("Segoe UI", 9),
-    ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 2))
+    tk.Checkbutton(conn_card, text="Cho phép checksum-only (CHỈ khi development)", variable=v_allow_dev, bg=THEME["card"], fg=THEME["ink"], font=("Segoe UI", 9)).grid(row=4, column=0, columnspan=2, sticky="w")
 
-    tk.Label(conn_card, text="Ed25519 Public Key:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=4, column=0, sticky="nw")
+    tk.Label(conn_card, text="Ed25519 Public Key:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=5, column=0, sticky="nw")
     txt_pubkey = tk.Text(conn_card, height=3, font=("Consolas", 8), bg=THEME["bg_cream"])
-    txt_pubkey.grid(row=4, column=1, sticky="ew", padx=(8, 0), pady=2)
+    txt_pubkey.grid(row=5, column=1, sticky="ew", padx=(8, 0), pady=2)
     if settings.ed25519_public_key_pem:
         txt_pubkey.insert("1.0", settings.ed25519_public_key_pem)
 
-    tk.Label(conn_card, text="Key ID (tùy chọn):", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=5, column=0, sticky="w")
-    tk.Entry(conn_card, textvariable=v_key_id, font=("Segoe UI", 9)).grid(row=5, column=1, sticky="ew", padx=(8, 0), pady=2)
+    tk.Label(conn_card, text="Key ID (tùy chọn):", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=6, column=0, sticky="w")
+    tk.Entry(conn_card, textvariable=v_key_id, font=("Segoe UI", 9)).grid(row=6, column=1, sticky="ew", padx=(8, 0), pady=2)
+
+    tog = tk.Frame(conn_card, bg=THEME["card"])
+    tog.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+    tk.Checkbutton(tog, text="Chặn app (--enforce)", variable=v_enforce, bg=THEME["card"], font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w", padx=(0, 12))
+    tk.Checkbutton(tog, text="Lọc DNS cục bộ", variable=v_dns, bg=THEME["card"], font=("Segoe UI", 9)).grid(row=0, column=1, sticky="w")
+    tk.Checkbutton(tog, text="Đổi DNS Windows (Admin)", variable=v_sys_dns, bg=THEME["card"], font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w", padx=(0, 12))
+    tk.Checkbutton(tog, text="Icon khay hệ thống", variable=v_tray, bg=THEME["card"], font=("Segoe UI", 9)).grid(row=1, column=1, sticky="w")
 
     net_row = tk.Frame(conn_card, bg=THEME["card"])
-    net_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    net_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     tk.Label(net_row, text="Adapter:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).pack(side=tk.LEFT)
-    tk.Entry(net_row, textvariable=v_iface, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 10))
-    tk.Label(net_row, text="DNS Port:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).pack(side=tk.LEFT)
-    tk.Entry(net_row, textvariable=v_dns_port, width=5, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 10))
+    tk.Entry(net_row, textvariable=v_iface, width=11, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 8))
+    tk.Label(net_row, text="Port:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).pack(side=tk.LEFT)
+    tk.Entry(net_row, textvariable=v_dns_port, width=5, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 8))
     tk.Label(net_row, text="Upstream:", bg=THEME["card"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).pack(side=tk.LEFT)
-    tk.Entry(net_row, textvariable=v_upstream, width=10, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 0))
+    tk.Entry(net_row, textvariable=v_upstream, width=9, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 0))
 
-    conn_btns = tk.Frame(conn_card, bg=THEME["card"])
-    conn_btns.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+    cbtns = tk.Frame(conn_card, bg=THEME["card"])
+    cbtns.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
     def _on_save_settings() -> None:
         cur = _collect_settings()
-        path = save_gui_settings(cur)
-        _append_log(f"Đã lưu cài đặt vào {path}")
+        save_gui_settings(cur)
+        lbl_greeting.configure(text=f"Chào {cur.child_display_name}!")
+        _draw_avatar()
         messagebox.showinfo("Đã lưu", "Cài đặt đã được lưu (không chứa token bí mật).", parent=root)
 
     def _on_check_health() -> None:
         url = v_backend.get().strip()
         btn_health.configure(state=tk.DISABLED, text="Đang kiểm tra...")
+        threading.Thread(target=lambda: _enqueue("health", check_backend_health(url)), daemon=True).start()
 
-        def _work() -> None:
-            ok, msg = check_backend_health(url)
-            _enqueue("health", (ok, msg))
-
-        threading.Thread(target=_work, daemon=True).start()
-
-    _make_toy_button(conn_btns, "Lưu cài đặt", _on_save_settings, bg=THEME["sky"], active_bg=THEME["sky_dark"], font_size=9, pady=6).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-    btn_health = _make_toy_button(conn_btns, "Kiểm tra kết nối", _on_check_health, bg="#334155", active_bg="#0F172A", font_size=9, pady=6)
+    _btn(cbtns, "Lưu cài đặt", _on_save_settings, bg=THEME["sky"], active_bg=THEME["sky_dark"], font_size=9, pady=6).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+    btn_health = _btn(cbtns, "Kiểm tra kết nối", _on_check_health, bg=THEME["slate_btn"], active_bg="#0F172A", font_size=9, pady=6)
     btn_health.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
     conn_card.columnconfigure(1, weight=1)
 
     # Pairing Card
-    pair_card = _make_card(tab_setup, bg=THEME["bg_cream_soft"], border=THEME["border_amber"], padx=14, pady=12)
+    pair_card = _card(settings_frame, bg=THEME["bg_cream_soft"], border=THEME["border_amber"], padx=14, pady=12)
     pair_card.pack(fill=tk.X)
-    tk.Label(
-        pair_card,
-        text="2. Ghép đôi thiết bị (làm 1 lần)",
-        bg=THEME["bg_cream_soft"],
-        fg=THEME["ink"],
-        font=("Segoe UI", 10, "bold"),
-    ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
-
+    tk.Label(pair_card, text="2. Ghép đôi thiết bị (làm 1 lần)", bg=THEME["bg_cream_soft"], fg=THEME["ink"], font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
     tk.Label(pair_card, text="Child ID:", bg=THEME["bg_cream_soft"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w")
     tk.Entry(pair_card, textvariable=v_child_id, font=("Consolas", 9)).grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=2)
-
     tk.Label(pair_card, text="Mã 8 ký tự:", bg=THEME["bg_cream_soft"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w")
     tk.Entry(pair_card, textvariable=v_pair_code, font=("Consolas", 11, "bold")).grid(row=2, column=1, sticky="ew", padx=(8, 0), pady=2)
-
     tk.Label(pair_card, text="Tên máy tính:", bg=THEME["bg_cream_soft"], fg=THEME["ink_muted"], font=("Segoe UI", 9)).grid(row=3, column=0, sticky="w")
     tk.Entry(pair_card, textvariable=v_device_name, font=("Segoe UI", 9)).grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=2)
 
-    lbl_pair_info = tk.Label(
-        pair_card,
-        text="Trạng thái: chưa kiểm tra",
-        bg=THEME["bg_cream_soft"],
-        fg=THEME["ink_muted"],
-        font=("Segoe UI", 9),
-    )
+    lbl_pair_info = tk.Label(pair_card, text="Trạng thái: chưa kiểm tra", bg=THEME["bg_cream_soft"], fg=THEME["ink_muted"], font=("Segoe UI", 9))
     lbl_pair_info.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 6))
 
-    pair_btns = tk.Frame(pair_card, bg=THEME["bg_cream_soft"])
-    pair_btns.grid(row=5, column=0, columnspan=2, sticky="ew")
+    pbtns = tk.Frame(pair_card, bg=THEME["bg_cream_soft"])
+    pbtns.grid(row=5, column=0, columnspan=2, sticky="ew")
 
     def _on_pair() -> None:
         ok, err, cid, code, name = validate_pair_inputs(v_child_id.get(), v_pair_code.get(), v_device_name.get())
@@ -897,12 +1169,7 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
 
         def _work() -> None:
             async def _do() -> Any:
-                cfg = cur.to_agent_config(
-                    child_id=cid,
-                    pairing_code=code,
-                    device_name=name,
-                    base_config=base_config,
-                )
+                cfg = cur.to_agent_config(child_id=cid, pairing_code=code, device_name=name, base_config=base_config)
                 client = HTTPClient(
                     base_url=cfg.backend_base_url,
                     timeout=cfg.http_timeout_seconds,
@@ -910,14 +1177,15 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
                     tls_pins_sha256=cfg.tls_pins_sha256,
                     env=cfg.env,
                 )
+
                 async def _refresh() -> Optional[str]:
                     res = await refresh_device_tokens(client)
                     return res.device_token if res.success else None
+
                 client.set_refresh_callback(_refresh)
                 return await verify_pairing_code(client, cfg)
 
-            result = asyncio.run(_do())
-            _enqueue("pair_result", result)
+            _enqueue("pair_result", asyncio.run(_do()))
 
         threading.Thread(target=_work, daemon=True).start()
 
@@ -931,27 +1199,21 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
         state["paired"] = False
         _refresh_pair_info()
         _refresh_badge()
-        _append_log("Đã xóa thông tin ghép đôi.")
 
-    btn_pair = _make_toy_button(pair_btns, "Ghép đôi thiết bị", _on_pair, bg=THEME["emerald"], active_bg=THEME["emerald_dark"], font_size=9, pady=7)
+    btn_pair = _btn(pbtns, "Ghép đôi thiết bị", _on_pair, bg=THEME["emerald"], active_bg=THEME["emerald_dark"], font_size=9, pady=7)
     btn_pair.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-    _make_toy_button(pair_btns, "Xóa ghép đôi", _on_clear_pair, bg=THEME["rose"], active_bg=THEME["rose_dark"], font_size=9, pady=7).pack(side=tk.LEFT)
-
+    _btn(pbtns, "Xóa ghép đôi", _on_clear_pair, bg=THEME["rose"], active_bg=THEME["rose_dark"], font_size=9, pady=7).pack(side=tk.LEFT)
     pair_card.columnconfigure(1, weight=1)
 
-    # ---------------- UI Sync Loop ----------------
+    # ---------------- Sync loop ----------------
     def _refresh_badge() -> None:
-        label, bg, fg = format_status_badge(
-            state["snapshot"], running=worker.is_running, paired=state["paired"]
-        )
+        label, bg, fg = format_status_badge(state["snapshot"], running=worker.is_running, paired=state["paired"])
         badge_lbl.configure(text=label, bg=bg, fg=fg)
 
     def _refresh_pair_info() -> None:
-        dev_id = load_device_id()
-        cid = load_child_id()
         if state["paired"]:
             lbl_pair_info.configure(
-                text=f"Đã ghép đôi · Device: {dev_id or '?'} · Child: {cid or '?'}",
+                text=f"Đã ghép đôi · Device: {load_device_id() or '?'} · Child: {load_child_id() or '?'}",
                 fg=THEME["emerald_dark"],
             )
         else:
@@ -963,18 +1225,41 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
     def _apply_snapshot(snap: TrayStatusSnapshot) -> None:
         state["snapshot"] = snap
         state["paired"] = snap.paired or state["paired"]
+        mood = pick_mascot_mood(snap)
+        _draw_guardy(mascot_canvas, mood)
         pct = compute_progress_pct(snap.used_minutes, snap.quota_minutes)
-        lbl_remaining.configure(text=f"{snap.remaining_minutes} phút" if snap.quota_minutes > 0 else "Chưa có hạn mức")
-        _draw_progress(pct, locked=snap.is_locked)
-        lbl_online.configure(
-            text="● Trực tuyến" if snap.online else "● Ngoại tuyến",
-            fg=THEME["emerald_dark"] if snap.online else THEME["amber_dark"],
-        )
-        extra = f" · {snap.policy_name}" if snap.policy_name else ""
-        if snap.is_locked and snap.lock_message:
-            lbl_usage_sub.configure(text=f"Đang khóa: {snap.lock_message}", fg=THEME["rose_dark"])
+        _draw_progress(pct)
+
+        if snap.is_locked or snap.state == "paused" or snap.paused_until is not None:
+            hero.configure(bg=THEME["bg_indigo_soft"], highlightbackground=THEME["border_indigo"])
+            mascot_canvas.configure(bg=THEME["bg_indigo_soft"])
+            progress_canvas.configure(bg=THEME["bg_indigo_soft"])
+            lbl_hero_title.configure(text="Đến giờ nghỉ mắt rồi 🌙", bg=THEME["bg_indigo_soft"], fg=THEME["ink_indigo"])
+            msg = (
+                f"💌 Bố/Mẹ nhắn: “{snap.lock_message}”"
+                if snap.is_locked and snap.lock_message
+                else "Bé uống nước và cho mắt nghỉ ngơi một lát nhé!"
+            )
+            lbl_hero_sub.configure(text=msg, bg=THEME["bg_indigo_soft"], fg=THEME["ink_muted"])
         else:
-            lbl_usage_sub.configure(text=f"Đã dùng {snap.used_minutes} / {snap.quota_minutes} phút{extra}", fg=THEME["ink_muted"])
+            hero.configure(bg=THEME["card"], highlightbackground=THEME["border_amber"])
+            mascot_canvas.configure(bg=THEME["card"])
+            progress_canvas.configure(bg=THEME["card"])
+            if snap.quota_minutes > 0:
+                lbl_hero_title.configure(
+                    text=f"Bé còn {snap.remaining_minutes} phút hôm nay!",
+                    bg=THEME["card"],
+                    fg=THEME["emerald_dark"] if snap.remaining_minutes > 10 else THEME["amber_dark"],
+                )
+            else:
+                lbl_hero_title.configure(text="Đang đồng bộ hạn mức...", bg=THEME["card"], fg=THEME["ink"])
+            online_txt = "Trực tuyến" if snap.online else "Ngoại tuyến"
+            pol = f" · {snap.policy_name}" if snap.policy_name else ""
+            lbl_hero_sub.configure(
+                text=f"Đã dùng {snap.used_minutes} / {snap.quota_minutes} phút · {online_txt}{pol}",
+                bg=THEME["card"],
+                fg=THEME["ink_muted"],
+            )
         _refresh_badge()
 
     def _drain_queue() -> None:
@@ -990,11 +1275,10 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
             elif kind == "stopped":
                 btn_start.configure(
                     state=tk.NORMAL,
-                    text="Bắt đầu bảo vệ",
+                    text="▶  Bắt đầu bảo vệ",
                     bg=THEME["emerald"],
                     activebackground=THEME["emerald_dark"],
                 )
-                lbl_online.configure(text="● Đã dừng", fg=THEME["ink_subtle"])
                 _refresh_badge()
             elif kind == "health":
                 ok, msg = payload
@@ -1017,7 +1301,8 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
                         f"Device ID: {payload.device_id}\nToken đã lưu an toàn trong Windows DPAPI.",
                         parent=root,
                     )
-                    notebook.select(tab_home)
+                    if state["view"] == "settings":
+                        _toggle_view()
                 else:
                     _append_log(f"Ghép đôi thất bại: {payload.error}")
                     messagebox.showerror("Ghép đôi thất bại", str(payload.error), parent=root)
@@ -1025,10 +1310,6 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
                 state["paired"] = bool(payload)
                 _refresh_pair_info()
                 _refresh_badge()
-                if not state["paired"]:
-                    _append_log("Máy chưa ghép đôi. Hãy vào tab 'Cài đặt & Ghép đôi'.")
-                else:
-                    _append_log("Sẵn sàng! Bấm 'Bắt đầu bảo vệ' để chạy Agent.")
         root.after(UI_QUEUE_POLL_MS, _drain_queue)
 
     def _on_close() -> None:
@@ -1040,12 +1321,10 @@ def run_gui(initial_config: Optional[AgentConfig] = None) -> int:
 
     root.protocol("WM_DELETE_WINDOW", _on_close)
 
-    # Initial async pairing status check
-    def _check_initial_status() -> None:
-        paired = asyncio.run(check_pairing_status(settings.to_agent_config(base_config=base_config)))
-        _enqueue("init_paired", paired)
-
-    threading.Thread(target=_check_initial_status, daemon=True).start()
+    threading.Thread(
+        target=lambda: _enqueue("init_paired", asyncio.run(check_pairing_status(settings.to_agent_config(base_config=base_config)))),
+        daemon=True,
+    ).start()
     _draw_progress(0)
     root.after(UI_QUEUE_POLL_MS, _drain_queue)
     root.mainloop()

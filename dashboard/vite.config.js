@@ -26,6 +26,19 @@ const proxyConfig = Object.fromEntries(
       // instead of rewriting Host/Origin to the backend target (127.0.0.1:8000),
       // which would be rejected by backend ALLOWED_ORIGINS and return HTTP 403.
       changeOrigin: false,
+      configure(proxy) {
+        proxy.on('error', (_err, _req, res) => {
+          if (res && !res.headersSent && typeof res.writeHead === 'function') {
+            res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(
+              JSON.stringify({
+                detail:
+                  'Không kết nối được backend tại http://127.0.0.1:8000. Hãy kiểm tra uvicorn đang chạy.',
+              })
+            );
+          }
+        });
+      },
     },
   ])
 );

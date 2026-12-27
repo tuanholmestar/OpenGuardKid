@@ -1,6 +1,6 @@
 @echo off
 setlocal
-REM One-click launcher for OpenGuard Kids Agent GUI on Windows VM.
+REM One-click launcher for OpenGuard Kids Guardy desktop app (Windows VM).
 cd /d "%~dp0\..\.."
 
 if exist "agent\venv\Scripts\pythonw.exe" (
