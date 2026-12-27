@@ -124,6 +124,8 @@ class AgentService:
         self.access_status_check_seconds = access_status_check_seconds
         self.last_access_status_check: Optional[datetime] = None
         self._access_request_states: Dict[str, str] = {}
+        self._dns_notify_dedup: Dict[str, float] = {}
+        self._dns_notify_dedup_seconds: float = 15.0
 
         # WebSocket urgent-command client (sub-second command delivery).
         self.ws_client: Optional[WebSocketAgentClient] = None
@@ -299,7 +301,15 @@ class AgentService:
             details=merged_details,
         )
         if event_type == "blocked_domain" and self.notifier is not None:
-            self.notifier.notify_domain_blocked(domain)
+            domain_key = (domain or "").strip().lower()
+            mono_ts = monotonic_now()
+            last_notified = self._dns_notify_dedup.get(domain_key)
+            if last_notified is None or (mono_ts - last_notified) >= self._dns_notify_dedup_seconds:
+                self._dns_notify_dedup[domain_key] = mono_ts
+                cutoff = mono_ts - max(60.0, self._dns_notify_dedup_seconds * 4.0)
+                for stale_k in [k for k, v in self._dns_notify_dedup.items() if v < cutoff]:
+                    self._dns_notify_dedup.pop(stale_k, None)
+                self.notifier.notify_domain_blocked(domain)
 
     def get_status_snapshot(self, now: Optional[datetime] = None) -> TrayStatusSnapshot:
         """Build a live status snapshot for Tray UI and CLI status views."""
@@ -621,6 +631,11 @@ class AgentService:
                     subject=applied_type,
                     details={"policy_id": policy_id, "command_id": cmd_id},
                 )
+                if applied_type == "bonus_15m" and self.notifier is not None:
+                    self.notifier.notify(
+                        "OpenGuard Kids — Thưởng thêm thời gian",
+                        "Bố/Mẹ vừa tặng thêm 15 phút sử dụng máy hôm nay!",
+                    )
             else:
                 self.store.log_event(
                     "remote_command_received",
@@ -886,6 +901,11 @@ class AgentService:
                 subject=applied_type,
                 details={"policy_id": policy_id, "command_id": cmd.command_id, "transport": "websocket"},
             )
+            if applied_type == "bonus_15m" and self.notifier is not None:
+                self.notifier.notify(
+                    "OpenGuard Kids — Thưởng thêm thời gian",
+                    "Bố/Mẹ vừa tặng thêm 15 phút sử dụng máy hôm nay!",
+                )
         else:
             self.store.log_event(
                 "remote_command_received",

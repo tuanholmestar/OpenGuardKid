@@ -84,14 +84,17 @@ def setup_logging(level: str = "INFO") -> logging.Logger:
     # Clear existing handlers
     logger.handlers.clear()
 
-    # Console handler with formatting
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setLevel(log_level)
-
     formatter = logging.Formatter(
         fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+
+    stream = sys.stdout if sys.stdout is not None else sys.stderr
+    if stream is not None:
+        handler: logging.Handler = logging.StreamHandler(stream)
+    else:
+        handler = logging.NullHandler()
+    handler.setLevel(log_level)
     handler.setFormatter(formatter)
 
     # Add sensitive data filter

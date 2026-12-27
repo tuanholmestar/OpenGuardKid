@@ -4,7 +4,7 @@ import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from agent.core.logging import get_logger
 
@@ -369,19 +369,25 @@ class AgentTrayApp:
         self,
         *,
         status_provider: Callable[[], TrayStatusSnapshot],
+        on_open_window: Optional[Callable[[], None]] = None,
         on_request_extra_time: Optional[Callable[[str, str], None]] = None,
         on_report_false_positive: Optional[Callable[[str, str], None]] = None,
+        on_repair: Optional[Callable[[], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
         dispatcher: Optional[NotificationDispatcher] = None,
         reason_prompt: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None,
         warning_tracker: Optional[WarningTracker] = None,
+        companion_ui: Optional[Any] = None,
     ):
         self.status_provider = status_provider
+        self.on_open_window = on_open_window
         self.on_request_extra_time = on_request_extra_time
         self.on_report_false_positive = on_report_false_positive
+        self.on_repair = on_repair
         self.on_quit = on_quit
         self._reason_prompt = reason_prompt
         self.warning_tracker = warning_tracker or WarningTracker()
+        self.companion_ui = companion_ui
         self._icon = None
         self._thread: Optional[threading.Thread] = None
         self.dispatcher = dispatcher or NotificationDispatcher(sink=self._tray_notify)
@@ -419,16 +425,25 @@ class AgentTrayApp:
 
         try:
             snapshot = self.status_provider()
-            menu = pystray.Menu(
+            menu_items = [
+                pystray.MenuItem(
+                    "Mở cửa sổ Guardy",
+                    self._handle_open_window,
+                    default=True,
+                ),
                 pystray.MenuItem(
                     lambda _item: self.status_provider().format_tooltip(),
                     self._show_status_dialog,
-                    default=True,
                 ),
                 pystray.MenuItem("Xin thêm 15 phút", self._handle_extra_time),
                 pystray.MenuItem("Báo chặn nhầm", self._handle_false_positive),
                 pystray.MenuItem("Ứng dụng này ghi nhận gì?", self._show_privacy_dialog),
-            )
+            ]
+            if self.on_repair is not None:
+                menu_items.append(
+                    pystray.MenuItem("🔄 Ghép lại thiết bị", self._handle_repair)
+                )
+            menu = pystray.Menu(*menu_items)
             self._icon = pystray.Icon(
                 "OpenGuardKidsAgent",
                 _create_shield_icon_image(),
@@ -464,7 +479,6 @@ class AgentTrayApp:
             if self.on_quit:
                 self.on_quit()
             return False
-
         self.dispatcher.notify(
             "OpenGuard Kids — Agent đã khởi động",
             "Ứng dụng hỗ trợ đang chạy. Con có thể xem thời gian và yêu cầu thay đổi từ Bố/Mẹ.",
@@ -486,7 +500,25 @@ class AgentTrayApp:
     def is_running(self) -> bool:
         return self._icon is not None and self._thread is not None and self._thread.is_alive()
 
+    def _has_live_companion_gui(self) -> bool:
+        return bool(
+            self.companion_ui is not None
+            and getattr(self.companion_ui, "is_running", False)
+            and not getattr(self.companion_ui, "headless", True)
+        )
+
+    def _handle_open_window(self, _icon=None, _item=None) -> None:
+        if self.on_open_window is not None:
+            self.on_open_window()
+        elif self._has_live_companion_gui():
+            self.companion_ui.show_main_window()
+        else:
+            self._show_status_dialog(_icon, _item)
+
     def _show_status_dialog(self, _icon=None, _item=None) -> None:
+        if self._has_live_companion_gui():
+            self.companion_ui.show_main_window()
+            return
         summary = self.status_provider().format_summary()
         try:
             import tkinter as tk
@@ -502,6 +534,9 @@ class AgentTrayApp:
     def _show_privacy_dialog(self, _icon=None, _item=None) -> None:
         if os.getenv("PYTEST_CURRENT_TEST"):
             print("\n--- OpenGuard Kids Privacy ---\n" + PRIVACY_SUMMARY_TEXT + "\n")
+            return
+        if self._has_live_companion_gui():
+            self.companion_ui.open_privacy_dialog()
             return
         try:
             import tkinter as tk
@@ -535,6 +570,9 @@ class AgentTrayApp:
     def _handle_extra_time(self, _icon=None, _item=None) -> None:
         if not self.on_request_extra_time:
             return
+        if self._reason_prompt is None and self._has_live_companion_gui():
+            self.companion_ui.open_extra_time_dialog()
+            return
         collected = self._collect_request_input("extra_time")
         if collected is None:
             return
@@ -548,6 +586,9 @@ class AgentTrayApp:
     def _handle_false_positive(self, _icon=None, _item=None) -> None:
         if not self.on_report_false_positive:
             return
+        if self._reason_prompt is None and self._has_live_companion_gui():
+            self.companion_ui.open_false_positive_dialog()
+            return
         collected = self._collect_request_input("false_positive")
         if collected is None:
             return
@@ -557,6 +598,10 @@ class AgentTrayApp:
             "OpenGuard Kids",
             "Đã gửi báo cáo chặn nhầm tới phụ huynh.",
         )
+
+    def _handle_repair(self, _icon=None, _item=None) -> None:
+        if self.on_repair is not None:
+            self.on_repair()
 
     def _handle_quit(self, _icon=None, _item=None) -> None:
         self.stop()

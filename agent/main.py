@@ -2,9 +2,12 @@
 
 import argparse
 import asyncio
+from dataclasses import replace
+import json
 import os
 import sys
-from typing import Optional
+from pathlib import Path
+from typing import Any, Dict, MutableMapping, Optional, TextIO
 
 from agent.config import (
     AgentConfig,
@@ -25,8 +28,9 @@ from agent.core.http_client import HTTPClient
 from agent.core.logging import setup_logging, get_logger
 from agent.core.process_controller import ProcessController
 from agent.service.agent_service import AgentService, PolicySource
-from agent.service.backend_sync import submit_access_request
+from agent.service.backend_sync import CommandState, submit_access_request
 from agent.service.pairing import (
+    PairingResult,
     verify_pairing_code,
     check_pairing_status,
     clear_pairing,
@@ -38,9 +42,117 @@ from agent.service.windows_service import (
 )
 from agent.storage.credentials import CredentialStorageError, load_device_token
 from agent.storage.event_store import EventStore, get_default_database_path
+from agent.tray.kid_companion import KidCompanionUI, prompt_pairing_gui
 from agent.tray.tray_app import AgentTrayApp, NotificationDispatcher
 
 logger = get_logger("main")
+
+RUNTIME_ENV_FILENAME = "runtime_env.json"
+
+# Strictly non-secret public runtime configuration keys permitted in runtime_env.json.
+ALLOWED_RUNTIME_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "OGK_BACKEND_URL",
+        "OGK_ED25519_PUBLIC_KEY_PEM",
+        "OGK_ED25519_KEY_ID",
+        "OGK_CHILD_ID",
+        "OGK_DEVICE_NAME",
+        "OGK_ENV",
+        "OGK_LOG_LEVEL",
+        "OGK_HTTP_TIMEOUT",
+        "OGK_AGENT_VERSION",
+        "OGK_TLS_PINS_SHA256",
+        "OGK_DNS_INTERFACE",
+        "OGK_DNS_UPSTREAM",
+        "OPENGUARD_AGENT_POLL_SECONDS",
+    }
+)
+
+
+def load_runtime_env_file(
+    path: Optional[Path] = None,
+    environ: Optional[MutableMapping[str, str]] = None,
+) -> Dict[str, str]:
+    """Load optional local non-secret runtime settings from `runtime_env.json`.
+
+    Fills unset (or blank) environment variables from `ALLOWED_RUNTIME_ENV_KEYS`
+    without ever overriding explicit values already present in `environ` / `os.environ`.
+    """
+    target_path = path if path is not None else (get_config_path() / RUNTIME_ENV_FILENAME)
+    target_env = environ if environ is not None else os.environ
+
+    if not target_path.exists():
+        return {}
+
+    try:
+        raw_payload = json.loads(target_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as error:
+        logger.warning("Ignoring unreadable runtime_env.json at %s: %s", target_path, error)
+        return {}
+
+    if not isinstance(raw_payload, dict):
+        logger.warning("Ignoring invalid runtime_env.json (expected JSON object): %s", target_path)
+        return {}
+
+    applied: Dict[str, str] = {}
+    for raw_key, raw_val in raw_payload.items():
+        key = str(raw_key or "").strip()
+        if key not in ALLOWED_RUNTIME_ENV_KEYS:
+            continue
+        if raw_val is None or isinstance(raw_val, (dict, list)):
+            continue
+        if isinstance(raw_val, bool):
+            val = "1" if raw_val else "0"
+        else:
+            val = str(raw_val).strip()
+        if not val:
+            continue
+        existing = target_env.get(key)
+        if existing is not None and str(existing).strip() != "":
+            continue
+        target_env[key] = val
+        applied[key] = val
+
+    return applied
+
+
+def ensure_safe_stdio(log_dir: Optional[Path] = None) -> Optional[TextIO]:
+    """Ensure `sys.stdout` and `sys.stderr` are never `None` under `pythonw.exe`.
+
+    Under Windows `pythonw.exe`, standard streams are `None`, which causes any
+    `print()` or console handler write to raise `AttributeError`. Redirects any
+    missing stream to `%LOCALAPPDATA%\\OpenGuardKids\\agent_gui.log` (or `os.devnull`
+    if the log directory is read-only).
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+
+    fallback_stream: Optional[TextIO] = None
+    candidate_dir = log_dir
+    if candidate_dir is None:
+        local_app_data = os.getenv("LOCALAPPDATA")
+        candidate_dir = (
+            Path(local_app_data) / "OpenGuardKids"
+            if local_app_data
+            else get_config_path()
+        )
+
+    try:
+        candidate_dir.mkdir(parents=True, exist_ok=True)
+        fallback_stream = open(
+            candidate_dir / "agent_gui.log",
+            "a",
+            encoding="utf-8",
+            buffering=1,
+        )
+    except OSError:
+        fallback_stream = open(os.devnull, "w", encoding="utf-8")
+
+    if sys.stdout is None:
+        sys.stdout = fallback_stream
+    if sys.stderr is None:
+        sys.stderr = fallback_stream
+    return fallback_stream
 
 
 def print_banner() -> None:
@@ -136,7 +248,10 @@ def _resolve_poll_seconds(cli_value: Optional[int]) -> int:
     return raw
 
 
-def _start_tray_or_stop(tray_app: "AgentTrayApp", stop_event: asyncio.Event) -> bool:
+def _start_tray_or_stop(
+    tray_app: "AgentTrayApp",
+    stop_event: Optional[asyncio.Event],
+) -> bool:
     """Start the tray indicator; stop the agent if it cannot be displayed.
 
     Returns True when the indicator is running. On failure, sets ``stop_event``
@@ -145,8 +260,40 @@ def _start_tray_or_stop(tray_app: "AgentTrayApp", stop_event: asyncio.Event) -> 
     started = tray_app.start()
     if not started:
         logger.error("Tray indicator unavailable; stopping agent (no hidden fallback)")
-        stop_event.set()
+        if stop_event is not None:
+            stop_event.set()
     return started
+
+
+async def _verify_pairing_from_gui(
+    config: AgentConfig,
+    code: str,
+    child_id: str,
+    backend_url: str,
+    device_name: str,
+) -> PairingResult:
+    """Execute `verify_pairing_code` for the GUI Pairing Wizard and sync config on success."""
+    clean_url = (backend_url or config.backend_base_url or "http://localhost:8000").strip().rstrip("/")
+    pairing_cfg = replace(
+        config,
+        backend_base_url=clean_url,
+        pairing_code=code,
+        child_id=child_id,
+        device_name=device_name,
+    )
+    temp_client = HTTPClient(
+        base_url=pairing_cfg.backend_base_url,
+        timeout=pairing_cfg.http_timeout_seconds,
+        agent_version=pairing_cfg.agent_version,
+        tls_pins_sha256=pairing_cfg.tls_pins_sha256,
+        env=pairing_cfg.env,
+    )
+    result = await verify_pairing_code(temp_client, pairing_cfg)
+    if result.success:
+        config.backend_base_url = clean_url
+        config.child_id = result.child_id or child_id
+        config.device_name = device_name
+    return result
 
 
 async def run_agent(
@@ -163,6 +310,8 @@ async def run_agent(
     configure_system_dns: bool = False,
     dns_interface: str = "Ethernet",
     enable_tray: bool = False,
+    enable_gui: Optional[bool] = None,
+    headless_gui: Optional[bool] = None,
     stop_event: Optional[asyncio.Event] = None,
 ) -> int:
     """Run the TV1 Windows Agent monitoring, enforcement, DNS proxy, tray UI, and backend sync loop."""
@@ -183,9 +332,42 @@ async def run_agent(
     resolved_policy_file = policy_file if policy_file is not None else os.getenv("OPENGUARD_POLICY_FILE", "")
     policy_api_url = os.getenv("OPENGUARD_POLICY_API_URL", "")
     events_api_url = os.getenv("OPENGUARD_BACKEND_API_URL", "")
+    resolved_enable_gui = enable_tray if enable_gui is None else bool(enable_gui)
+    is_headless_gui = (
+        bool(os.getenv("PYTEST_CURRENT_TEST"))
+        if headless_gui is None
+        else bool(headless_gui)
+    )
+
+    previous_disk_child_id = load_child_id()
+    freshly_paired = False
+    if (
+        resolved_enable_gui
+        and not once
+        and not is_headless_gui
+        and _load_device_token_safe() is None
+    ):
+        logger.info("Device is not paired; opening GUI Pairing Wizard")
+        pairing_res = await asyncio.to_thread(
+            prompt_pairing_gui,
+            config,
+            on_verify=lambda code, cid, url, dev: _verify_pairing_from_gui(
+                config, code, cid, url, dev
+            ),
+            headless=False,
+        )
+        if pairing_res is None or not pairing_res.success:
+            logger.info("GUI pairing cancelled by user; exiting cleanly")
+            print("\n[Pairing] Pairing cancelled by user. Exiting.")
+            return 0
+        freshly_paired = True
 
     device_id = load_device_id() or os.getenv("OPENGUARD_DEVICE_ID", "device_001")
     child_id = load_child_id() or config.child_id or os.getenv("OPENGUARD_CHILD_ID", "child_001")
+    runtime_ids: Dict[str, str] = {
+        "device_id": device_id,
+        "child_id": child_id,
+    }
 
     http_client = HTTPClient(
         base_url=config.backend_base_url,
@@ -200,11 +382,22 @@ async def run_agent(
     http_client.set_refresh_callback(_refresh_device_callback_runtime)
     classification_dataset = load_classification_dataset()
     store = EventStore(filename=resolved_db, device_id=device_id, child_id=child_id)
+    if freshly_paired:
+        store.clear_active_policy()
+        if previous_disk_child_id and previous_disk_child_id != child_id:
+            store.clear_all_events()
     dns_filter = DNSPolicyFilter(classification_dataset=classification_dataset)
     process_controller = ProcessController(dry_run=not enforce)
-    tray_icon_ref = {"icon": None}
+    tray_icon_ref: dict[str, Any] = {"icon": None}
+    companion_ref: dict[str, Optional[KidCompanionUI]] = {"ui": None}
 
     def _tray_notification_sink(title: str, message: str) -> None:
+        ui = companion_ref.get("ui")
+        if ui is not None:
+            try:
+                ui.handle_notification(title, message)
+            except Exception:
+                pass
         icon = tray_icon_ref.get("icon")
         if icon is not None:
             try:
@@ -240,6 +433,7 @@ async def run_agent(
     dns_configurator = WindowsDNSConfigurator(interface_name=dns_interface)
     system_dns_applied = False
     tray_app: Optional[AgentTrayApp] = None
+    companion_ui: Optional[KidCompanionUI] = None
     loop = asyncio.get_running_loop()
 
     # Startup crash recovery: if a prior run left a stale dns_backup.json, restore original DNS first.
@@ -258,14 +452,79 @@ async def run_agent(
             submit_access_request(
                 http_client,
                 token,
-                child_id=child_id,
-                device_id=device_id,
+                child_id=runtime_ids["child_id"],
+                device_id=runtime_ids["device_id"],
                 request_type=request_type,
                 requested_value=requested_value,
                 reason=reason,
             ),
             loop,
         )
+
+    repair_lock = asyncio.Lock()
+
+    async def _run_live_repair() -> None:
+        if repair_lock.locked():
+            return
+        async with repair_lock:
+            previous_child_id = runtime_ids["child_id"]
+            await service._stop_ws_client()
+            await clear_pairing(config)
+            service.backend_online = False
+            service.command_state = CommandState()
+            if companion_ui is not None:
+                companion_ui.refresh_status_once()
+
+            repair_res = await asyncio.to_thread(
+                prompt_pairing_gui,
+                config,
+                on_verify=lambda code, cid, url, dev: _verify_pairing_from_gui(
+                    config, code, cid, url, dev
+                ),
+                headless=is_headless_gui,
+                companion_ui=companion_ui,
+                default_child_id=previous_child_id,
+            )
+            if repair_res is None or not repair_res.success:
+                if companion_ui is not None:
+                    companion_ui.refresh_status_once()
+                return
+
+            new_device_id = repair_res.device_id or load_device_id() or runtime_ids["device_id"]
+            new_child_id = (
+                repair_res.child_id
+                or load_child_id()
+                or config.child_id
+                or runtime_ids["child_id"]
+            )
+            runtime_ids["device_id"] = new_device_id
+            runtime_ids["child_id"] = new_child_id
+            store.device_id = new_device_id
+            store.child_id = new_child_id
+            config.child_id = new_child_id
+            http_client.base_url = config.backend_base_url
+
+            store.clear_active_policy()
+            if previous_child_id != new_child_id:
+                store.clear_all_events()
+            service.policy = None
+            service._active_policy_checksum = None
+            service.last_heartbeat_at = None
+            service.last_access_status_check = None
+            service._access_request_states.clear()
+
+            new_token = repair_res.device_token or _load_device_token_safe()
+            if new_token:
+                asyncio.create_task(service._ensure_ws_client(new_token))
+
+            await service.run_cycle(force_sync=True)
+            if companion_ui is not None:
+                companion_ui.refresh_status_once()
+                companion_ui.show_main_window()
+            notifier.notify(
+                "OpenGuard Kids — Đã ghép nối lại",
+                "Máy tính đã kết nối thành công với tài khoản của Bố/Mẹ!",
+            )
 
     try:
         if enable_dns_proxy and not once:
@@ -287,14 +546,25 @@ async def run_agent(
                 else:
                     print(f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1")
 
-        tray_app = None
-        if enable_tray and not once:
-            tray_app = AgentTrayApp(
+        if resolved_enable_gui and not once:
+            companion_ui = KidCompanionUI(
                 status_provider=service.get_status_snapshot,
                 on_request_extra_time=lambda val, rsn: _schedule_access_request("extra_time", val, rsn),
                 on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
+            )
+            companion_ui.start()
+            companion_ref["ui"] = companion_ui
+
+        if enable_tray and not once:
+            tray_app = AgentTrayApp(
+                status_provider=service.get_status_snapshot,
+                on_open_window=(companion_ui.show_main_window if companion_ui is not None else None),
+                on_request_extra_time=lambda val, rsn: _schedule_access_request("extra_time", val, rsn),
+                on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
+                on_repair=lambda: asyncio.run_coroutine_threadsafe(_run_live_repair(), loop),
                 dispatcher=notifier,
-                on_quit=lambda: stop_event.set(),
+                on_quit=lambda: stop_event.set() if stop_event is not None else None,
+                companion_ui=companion_ui,
             )
             _start_tray_or_stop(tray_app, stop_event)
             tray_icon_ref["icon"] = tray_app._icon
@@ -319,6 +589,9 @@ async def run_agent(
                 await asyncio.sleep(resolved_poll)
         return 0
     finally:
+        if companion_ui is not None:
+            companion_ui.stop()
+        companion_ref["ui"] = None
         if tray_app is not None:
             tray_app.stop()
         tray_icon_ref["icon"] = None
@@ -330,7 +603,7 @@ async def run_agent(
         store.close()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
         description="OpenGuard Kids Windows Agent",
@@ -451,7 +724,17 @@ Examples:
     parser.add_argument(
         "--tray",
         action="store_true",
-        help="Enable Windows System Tray UI icon and notifications",
+        help="Enable Windows System Tray UI icon and notifications (also enables --gui unless --no-gui)",
+    )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Enable Kid Companion desktop GUI and always-on-top popups",
+    )
+    parser.add_argument(
+        "--no-gui",
+        action="store_true",
+        help="Disable Kid Companion desktop GUI even when --tray is enabled",
     )
     parser.add_argument(
         "--install-service",
@@ -464,11 +747,13 @@ Examples:
         help="Uninstall Windows auto-start background service/task",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 async def main() -> int:
     """Main entry point."""
+    ensure_safe_stdio()
+    load_runtime_env_file()
     args = parse_args()
 
     # Load configuration
@@ -508,6 +793,7 @@ async def main() -> int:
     elif args.clear:
         return await run_clear(config)
     elif args.run or args.once:
+        enable_gui = bool(args.gui or (args.tray and not args.no_gui))
         return await run_agent(
             config,
             once=args.once,
@@ -521,6 +807,7 @@ async def main() -> int:
             configure_system_dns=args.configure_system_dns,
             dns_interface=args.dns_interface,
             enable_tray=args.tray,
+            enable_gui=enable_gui,
         )
 
     return 0
@@ -528,6 +815,7 @@ async def main() -> int:
 
 def cli_entry() -> None:
     """Synchronous entry point for console script."""
+    ensure_safe_stdio()
     try:
         exit_code = asyncio.run(main())
         sys.exit(exit_code)

@@ -303,3 +303,8 @@ class EventStore:
             event_cursor = self.connection.execute("DELETE FROM events")
             deleted_events = event_cursor.rowcount
         return int(deleted_events)
+
+    def clear_active_policy(self) -> None:
+        """Delete cached active policy record when enrolling/re-pairing a device."""
+        with self.connection:
+            self.connection.execute("DELETE FROM active_policy")

@@ -113,7 +113,7 @@ if ($BindAll) {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host " OpenGuard Kids — Backend Demo Launcher" -ForegroundColor Cyan
+Write-Host " OpenGuard Kids -- Backend Demo Launcher" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 $Python = Resolve-BackendPython -Requested $PythonExe
@@ -203,7 +203,7 @@ try {
     Write-Host "============================================================" -ForegroundColor Green
 
     if ($DryRun) {
-        Write-Host "[5/5] DryRun enabled — skipping uvicorn startup." -ForegroundColor Yellow
+        Write-Host "[5/5] DryRun enabled -- skipping uvicorn startup." -ForegroundColor Yellow
         exit 0
     }
 

@@ -134,6 +134,7 @@ def test_production_accepts_valid_signature_matching_trusted_key():
 
 
 def test_backend_agent_canonicalization_parity():
+    pytest.importorskip("sqlalchemy")
     from backend.app.services.policy_integrity import _canonicalize_policy
 
     policy_data = _policy()
