@@ -50,7 +50,8 @@ param(
     [string]$ScriptsDir = "",
     [switch]$NoUsersRead,
     [switch]$DryRun,
-    [switch]$Revert
+    [switch]$Revert,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -172,6 +173,20 @@ Write-Host "============================================================"
 if (-not $DryRun -and -not (Test-IsAdministrator)) {
     Write-Error "harden-acl.ps1 must be run from an elevated Administrator PowerShell session (or pass -DryRun to preview commands)."
     exit 1
+}
+
+# Explicit confirmation for destructive ACL changes (unless -Force for automation,
+# or -DryRun/-Revert which do not apply new ACLs).
+if (-not $DryRun -and -not $Revert -and -not $Force) {
+    if (-not [Environment]::UserInteractive) {
+        Write-Error "[ACL] Refusing to apply ACL changes non-interactively without -Force."
+        exit 1
+    }
+    $answer = Read-Host "This modifies NTFS ACLs on the agent data/scripts directories. Type APPLY to continue"
+    if ($answer -cne "APPLY") {
+        Write-Host "[ACL] Aborted by user."
+        exit 0
+    }
 }
 
 $dataOk = Protect-DirectoryAcl -TargetDir $DataDir -Label "Agent DataDir" -CreateIfMissing $true

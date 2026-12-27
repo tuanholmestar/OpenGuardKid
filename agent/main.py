@@ -136,6 +136,19 @@ def _resolve_poll_seconds(cli_value: Optional[int]) -> int:
     return raw
 
 
+def _start_tray_or_stop(tray_app: "AgentTrayApp", stop_event: asyncio.Event) -> bool:
+    """Start the tray indicator; stop the agent if it cannot be displayed.
+
+    Returns True when the indicator is running. On failure, sets ``stop_event``
+    so the agent exits instead of falling back to hidden/background monitoring.
+    """
+    started = tray_app.start()
+    if not started:
+        logger.error("Tray indicator unavailable; stopping agent (no hidden fallback)")
+        stop_event.set()
+    return started
+
+
 async def run_agent(
     config: AgentConfig,
     *,
@@ -159,6 +172,11 @@ async def run_agent(
         logger.error("Startup configuration error: %s", error)
         print(f"\n[Agent] Startup error: {error}")
         return 2
+
+    # Single lifecycle stop event: the tray fail-safe and on_quit coordinate
+    # through it so the agent stops (never silently falls back to hidden mode).
+    if stop_event is None:
+        stop_event = asyncio.Event()
 
     resolved_poll = _resolve_poll_seconds(poll_seconds)
     resolved_db = db_path or str(get_default_database_path())
@@ -269,15 +287,16 @@ async def run_agent(
                 else:
                     print(f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1")
 
+        tray_app = None
         if enable_tray and not once:
             tray_app = AgentTrayApp(
                 status_provider=service.get_status_snapshot,
                 on_request_extra_time=lambda val, rsn: _schedule_access_request("extra_time", val, rsn),
                 on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
                 dispatcher=notifier,
-                on_quit=lambda: stop_event.set() if stop_event is not None else None,
+                on_quit=lambda: stop_event.set(),
             )
-            tray_app.start()
+            _start_tray_or_stop(tray_app, stop_event)
             tray_icon_ref["icon"] = tray_app._icon
 
         if once:

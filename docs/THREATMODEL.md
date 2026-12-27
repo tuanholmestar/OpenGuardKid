@@ -311,7 +311,7 @@ Stalkerware is legitimate monitoring software repurposed for abusive surveillanc
 3. **Data minimization**: Only DNS domains, app names, and timestamps are collected — no content, no messages, no location, no keystrokes.
 4. **Ownership boundaries**: A parent can only manage their own linked children/devices. Cross-parent access returns 404.
 5. **Command transparency**: The child's device receives notifications when locked/paused (tray notifications). Commands are not silent.
-6. **Retention limits**: Event data is automatically purged after the retention window (default 365 days).
+6. **Retention limits**: Event data is automatically purged after the retention window (default 90 days; operator-overridable via ``POST /reports/retention/run``).
 
 ---
 

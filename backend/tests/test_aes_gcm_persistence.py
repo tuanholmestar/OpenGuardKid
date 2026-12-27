@@ -178,16 +178,18 @@ class TestLegacyPlaintextFallback:
         assert child_logs[0]["new_value"] is not None
 
 
-class TestEventsSubjectRemainsPlaintext:
-    """Event.subject is intentionally NOT encrypted (SQL GROUP BY + idempotency).
+class TestEventsSubjectEncryptedAtRest:
+    """Event.subject is AES-256-GCM encrypted at rest with an HMAC blind index.
 
-    This documents the known limitation: encrypting events.subject would break
-    reports (top-apps/top-domains GROUP BY) and content-hash duplicate detection.
+    Replaces the earlier "remains plaintext" behavior: new events store ciphertext
+    in subject_encrypted + a blind index and leave the plaintext column NULL. The
+    authorized API response returns the decrypted subject.
     """
 
-    def test_event_subject_is_plaintext(self, client, db_session):
-        """Events store subject as plaintext (not encrypted) by design."""
+    def test_event_subject_is_encrypted_not_plaintext(self, client, db_session):
+        """Events store the subject encrypted; the plaintext column is NULL."""
         from backend.app.models import Child, Device, Policy, Event
+        from backend.app.models.event import decrypted_subject
         from backend.app.services.auth import _hash_token
 
         headers = _register_and_login(client, "enc-event-subject@example.com")
@@ -226,12 +228,14 @@ class TestEventsSubjectRemainsPlaintext:
             headers={"Authorization": "Bearer enc-test-token"},
         )
         assert resp.status_code in (201, 200)
+        # Authorized response exposes the decrypted subject.
+        assert resp.json()["subject"] == "chrome.exe"
 
         event = db_session.execute(
-            select(Event).where(Event.subject == "chrome.exe")
+            select(Event).where(Event.subject_blind_index.isnot(None))
         ).scalar_one_or_none()
         assert event is not None
-        # subject is plaintext (not encrypted)
-        assert event.subject == "chrome.exe"
-        # No encrypted subject column exists by design
-        assert not hasattr(event, "subject_encrypted")
+        # Plaintext is NOT stored; ciphertext + blind index are present.
+        assert event.subject is None
+        assert event.subject_encrypted is not None
+        assert decrypted_subject(event) == "chrome.exe"

@@ -45,6 +45,21 @@ def _generate_mismatched_keys():
 
 
 @pytest.fixture(autouse=True)
+def _valid_ip_hash_secret(monkeypatch):
+    """Provide a valid IP_HASH_SECRET for production Ed25519 tests.
+
+    Production startup validates IP_HASH_SECRET before the Ed25519 key checks, so
+    without it every production test would fail for the wrong reason. Missing/
+    invalid IP_HASH_SECRET coverage is tested separately in
+    test_login_rate_limit.py and is intentionally left untouched here.
+    """
+    monkeypatch.setenv(
+        "IP_HASH_SECRET",
+        "test-ip-hash-secret-0123456789abcdef0123456789abcdef",
+    )
+
+
+@pytest.fixture(autouse=True)
 def _restore_dev_config():
     """Restore development config after each test so later modules are unaffected."""
     yield

@@ -122,7 +122,11 @@ class ActivePolicyResponse(BaseModel):
 
     policy: PolicyResponse
     policy_version: int
-    hmac_signature: str
+    signature: Optional[str] = None
+    signature_algorithm: Optional[str] = None
+    key_id: Optional[str] = None
+    hmac_signature: Optional[str] = None
+    hmac_algorithm: Optional[str] = None
 
 
 class PolicyIntegrityResponse(BaseModel):
@@ -134,8 +138,11 @@ class PolicyIntegrityResponse(BaseModel):
     version: int
     checksum: str
     algorithm: str
-    hmac_signature: str
-    hmac_algorithm: str
+    signature: Optional[str] = None
+    signature_algorithm: Optional[str] = None
+    key_id: Optional[str] = None
+    hmac_signature: Optional[str] = None
+    hmac_algorithm: Optional[str] = None
 
 
 class AgentPolicyResponse(BaseModel):

@@ -21,10 +21,7 @@ from backend.app.schemas.policies import (
 )
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
-from backend.app.services.policy_integrity import (
-    sign_policy,
-    get_policy_integrity_info,
-)
+import backend.app.services.policy_integrity as integrity
 from backend.app.services.audit_log import create_audit_log
 from backend.app.schemas.audit_log import AuditAction
 
@@ -134,10 +131,20 @@ def get_active_policy(
     if not policy:
         raise HTTPException(status_code=404, detail="No active policy found")
 
+    # Production signs with Ed25519; development falls back to HMAC when keys
+    # are absent. Never silently fall back to HMAC in production.
+    use_ed25519 = bool(integrity.POLICY_ED25519_PRIVATE_KEY_B64 and integrity.POLICY_ED25519_PUBLIC_KEY_B64)
+    algorithm = "ed25519" if use_ed25519 else "hmac"
+    integrity_info = integrity.get_policy_integrity_info(policy, algorithm)
+
     return ActivePolicyResponse(
         policy=_policy_to_response(policy),
         policy_version=policy.version,
-        hmac_signature=sign_policy(policy),
+        signature=integrity_info["signature"],
+        signature_algorithm=integrity_info["signature_algorithm"],
+        key_id=integrity_info["key_id"],
+        hmac_signature=None if use_ed25519 else integrity_info["signature"],
+        hmac_algorithm=None if use_ed25519 else integrity_info["signature_algorithm"],
     )
 
 
@@ -443,14 +450,19 @@ def get_policy_integrity(
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
 
-    # Use HMAC for backward compatibility with existing schema
-    integrity_info = get_policy_integrity_info(policy, algorithm="hmac")
+    # Production uses Ed25519; development falls back to HMAC when keys absent.
+    use_ed25519 = bool(integrity.POLICY_ED25519_PRIVATE_KEY_B64 and integrity.POLICY_ED25519_PUBLIC_KEY_B64)
+    algorithm = "ed25519" if use_ed25519 else "hmac"
+    integrity_info = integrity.get_policy_integrity_info(policy, algorithm)
 
     return PolicyIntegrityResponse(
         policy_id=integrity_info["policy_id"],
         version=integrity_info["version"],
         checksum=integrity_info["checksum"],
         algorithm=integrity_info["algorithm"],
-        hmac_signature=integrity_info["signature"],
-        hmac_algorithm=integrity_info["signature_algorithm"],
+        signature=integrity_info["signature"],
+        signature_algorithm=integrity_info["signature_algorithm"],
+        key_id=integrity_info["key_id"],
+        hmac_signature=None if use_ed25519 else integrity_info["signature"],
+        hmac_algorithm=None if use_ed25519 else integrity_info["signature_algorithm"],
     )

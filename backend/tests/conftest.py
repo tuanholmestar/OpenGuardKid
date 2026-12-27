@@ -18,6 +18,8 @@ os.environ.setdefault(
     "OGK_AES_GCM_KEY",
     base64.urlsafe_b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii"),
 )
+# Deterministic blind-index key so encrypted event subjects can be grouped in tests.
+os.environ.setdefault("OGK_EVENT_SUBJECT_BLIND_INDEX_KEY", "b" * 32)
 
 from backend.app.core.database import Base, get_db
 from backend.app.main import app
