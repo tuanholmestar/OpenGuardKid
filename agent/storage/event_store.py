@@ -1,11 +1,13 @@
 """Local SQLite persistence for usage tracking, offline event outbox, and cached policy."""
 
+from contextlib import contextmanager
 import json
 import os
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from agent.config import get_config_path
 
@@ -44,6 +46,22 @@ class EventStore:
 
     def close(self) -> None:
         self.connection.close()
+
+    @contextmanager
+    def _connect(self, write: bool = False):
+        conn = sqlite3.connect(self.filename)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            yield conn
+        except Exception:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+        finally:
+            conn.close()
 
     def _create_schema(self) -> None:
         with self.connection:
@@ -108,8 +126,8 @@ class EventStore:
         dedupe_key: Optional[str] = None,
     ) -> bool:
         details_json = json.dumps(details or {}, ensure_ascii=False)
-        with self.connection:
-            cursor = self.connection.execute(
+        with self._connect(write=True) as conn:
+            cursor = conn.execute(
                 """
                 INSERT OR IGNORE INTO events
                     (occurred_at, event_type, subject, duration_sec,
@@ -125,7 +143,7 @@ class EventStore:
                     dedupe_key,
                 ),
             )
-        return cursor.rowcount == 1
+            return cursor.rowcount == 1
 
     def record_usage(
         self,
@@ -138,8 +156,8 @@ class EventStore:
         if seconds <= 0 or not app_name:
             return
 
-        with self.connection:
-            self.connection.execute(
+        with self._connect(write=True) as conn:
+            conn.execute(
                 """
                 INSERT INTO daily_usage (usage_date, app_name, duration_sec)
                 VALUES (?, ?, ?)
@@ -148,7 +166,7 @@ class EventStore:
                 """,
                 (usage_date.isoformat(), app_name, seconds),
             )
-            self.connection.execute(
+            conn.execute(
                 """
                 INSERT INTO events
                     (occurred_at, event_type, subject, duration_sec, details_json)
@@ -158,26 +176,28 @@ class EventStore:
             )
 
     def daily_usage_seconds(self, usage_date: date) -> int:
-        row = self.connection.execute(
-            """
-            SELECT COALESCE(SUM(duration_sec), 0) AS total
-            FROM daily_usage WHERE usage_date = ?
-            """,
-            (usage_date.isoformat(),),
-        ).fetchone()
-        return int(row["total"])
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(duration_sec), 0) AS total
+                FROM daily_usage WHERE usage_date = ?
+                """,
+                (usage_date.isoformat(),),
+            ).fetchone()
+            return int(row["total"])
 
     def daily_usage_by_app(self, usage_date: date) -> Dict[str, int]:
-        rows = self.connection.execute(
-            """
-            SELECT app_name, duration_sec
-            FROM daily_usage
-            WHERE usage_date = ?
-            ORDER BY duration_sec DESC, app_name ASC
-            """,
-            (usage_date.isoformat(),),
-        ).fetchall()
-        return {row["app_name"]: int(row["duration_sec"]) for row in rows}
+        with self._connect(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT app_name, duration_sec
+                FROM daily_usage
+                WHERE usage_date = ?
+                ORDER BY duration_sec DESC, app_name ASC
+                """,
+                (usage_date.isoformat(),),
+            ).fetchall()
+            return {row["app_name"]: int(row["duration_sec"]) for row in rows}
 
     def save_policy(
         self,
@@ -193,8 +213,8 @@ class EventStore:
             else int(policy.get("version", 0) or 0)
         )
         integrity_json = json.dumps(integrity or {}, ensure_ascii=False)
-        with self.connection:
-            self.connection.execute(
+        with self._connect(write=True) as conn:
+            conn.execute(
                 """
                 INSERT INTO active_policy
                     (singleton_id, policy_json, policy_version, integrity_json, saved_at)
@@ -214,60 +234,64 @@ class EventStore:
             )
 
     def load_policy(self) -> Optional[Dict[str, Any]]:
-        row = self.connection.execute(
-            "SELECT policy_json FROM active_policy WHERE singleton_id = 1"
-        ).fetchone()
-        return json.loads(row["policy_json"]) if row else None
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                "SELECT policy_json FROM active_policy WHERE singleton_id = 1"
+            ).fetchone()
+            return json.loads(row["policy_json"]) if row else None
 
     def load_policy_version(self) -> Optional[int]:
-        row = self.connection.execute(
-            "SELECT policy_version FROM active_policy WHERE singleton_id = 1"
-        ).fetchone()
-        return int(row["policy_version"]) if row and row["policy_version"] is not None else None
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                "SELECT policy_version FROM active_policy WHERE singleton_id = 1"
+            ).fetchone()
+            return int(row["policy_version"]) if row and row["policy_version"] is not None else None
 
     def load_policy_record(self) -> Optional[Dict[str, Any]]:
-        row = self.connection.execute(
-            """
-            SELECT policy_json, policy_version, integrity_json, saved_at
-            FROM active_policy
-            WHERE singleton_id = 1
-            """
-        ).fetchone()
-        if not row:
-            return None
-        return {
-            "policy": json.loads(row["policy_json"]),
-            "policy_version": int(row["policy_version"]),
-            "integrity": json.loads(row["integrity_json"] or "{}"),
-            "saved_at": row["saved_at"],
-        }
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                """
+                SELECT policy_json, policy_version, integrity_json, saved_at
+                FROM active_policy
+                WHERE singleton_id = 1
+                """
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "policy": json.loads(row["policy_json"]),
+                "policy_version": int(row["policy_version"]),
+                "integrity": json.loads(row["integrity_json"] or "{}"),
+                "saved_at": row["saved_at"],
+            }
 
     def pending_events(self, limit: int = 100) -> List[Dict[str, Any]]:
-        rows = self.connection.execute(
-            """
-            SELECT id, occurred_at, event_type, subject, duration_sec,
-                   details_json
-            FROM events
-            WHERE synced_at IS NULL
-            ORDER BY id
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-        events = []
-        for row in rows:
-            event = {
-                "event_id": row["id"],
-                "ts": row["occurred_at"],
-                "device_id": self.device_id,
-                "child_id": self.child_id,
-                "type": row["event_type"],
-                "subject": row["subject"],
-                "duration_sec": row["duration_sec"],
-            }
-            event.update(json.loads(row["details_json"]))
-            events.append(event)
-        return events
+        with self._connect(write=False) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, occurred_at, event_type, subject, duration_sec,
+                       details_json
+                FROM events
+                WHERE synced_at IS NULL
+                ORDER BY id
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            events = []
+            for row in rows:
+                event = {
+                    "event_id": row["id"],
+                    "ts": row["occurred_at"],
+                    "device_id": self.device_id,
+                    "child_id": self.child_id,
+                    "type": row["event_type"],
+                    "subject": row["subject"],
+                    "duration_sec": row["duration_sec"],
+                }
+                event.update(json.loads(row["details_json"]))
+                events.append(event)
+            return events
 
     def mark_events_synced(
         self,
@@ -279,8 +303,8 @@ class EventStore:
             return
         synced_at = synced_at or datetime.now(timezone.utc)
         placeholders = ",".join("?" for _ in id_list)
-        with self.connection:
-            self.connection.execute(
+        with self._connect(write=True) as conn:
+            conn.execute(
                 f"UPDATE events SET synced_at = ? WHERE id IN ({placeholders})",
                 [synced_at.isoformat(), *id_list],
             )
@@ -292,22 +316,22 @@ class EventStore:
     ) -> int:
         """Delete already-synced events older than the retention window."""
         cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=older_than_days)
-        with self.connection:
-            cursor = self.connection.execute(
+        with self._connect(write=True) as conn:
+            cursor = conn.execute(
                 """
                 DELETE FROM events
                 WHERE synced_at IS NOT NULL AND synced_at < ?
                 """,
                 (cutoff.isoformat(),),
             )
-        return cursor.rowcount
+            return cursor.rowcount
 
     def clear_all_events(self) -> int:
         """Delete the local event outbox/cache without resetting quota usage."""
-        with self.connection:
-            event_cursor = self.connection.execute("DELETE FROM events")
+        with self._connect(write=True) as conn:
+            event_cursor = conn.execute("DELETE FROM events")
             deleted_events = event_cursor.rowcount
-        return int(deleted_events)
+            return int(deleted_events)
 
     def wipe_cached_events(self) -> int:
         """Delete ONLY cached local activity/domain/outbox events in the SQLite DB.
@@ -322,11 +346,12 @@ class EventStore:
         clean_key = (key or "").strip()
         if not clean_key:
             return None
-        row = self.connection.execute(
-            "SELECT value FROM agent_state WHERE key = ?",
-            (clean_key,),
-        ).fetchone()
-        return str(row["value"]) if row is not None else None
+        with self._connect(write=False) as conn:
+            row = conn.execute(
+                "SELECT value FROM agent_state WHERE key = ?",
+                (clean_key,),
+            ).fetchone()
+            return str(row["value"]) if row is not None else None
 
     def set_state(
         self,
@@ -339,8 +364,8 @@ class EventStore:
         if not clean_key:
             raise ValueError("State key must be non-empty.")
         ts = (updated_at or datetime.now(timezone.utc)).isoformat()
-        with self.connection:
-            self.connection.execute(
+        with self._connect(write=True) as conn:
+            conn.execute(
                 """
                 INSERT INTO agent_state (key, value, updated_at)
                 VALUES (?, ?, ?)
@@ -356,14 +381,14 @@ class EventStore:
         clean_key = (key or "").strip()
         if not clean_key:
             return False
-        with self.connection:
-            cursor = self.connection.execute(
+        with self._connect(write=True) as conn:
+            cursor = conn.execute(
                 "DELETE FROM agent_state WHERE key = ?",
                 (clean_key,),
             )
-        return cursor.rowcount > 0
+            return cursor.rowcount > 0
 
     def clear_active_policy(self) -> None:
         """Delete cached active policy record when enrolling/re-pairing a device."""
-        with self.connection:
-            self.connection.execute("DELETE FROM active_policy")
+        with self._connect(write=True) as conn:
+            conn.execute("DELETE FROM active_policy")
