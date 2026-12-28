@@ -41,13 +41,19 @@ export default function ActivePolicyBanner({ activeChild, activeDevice }) {
   );
   const blockedAppsCount = activeChild.apps.filter((a) => a.blocked).length;
   const blockedCatsCount = activeChild.webCategories.filter((c) => c.blocked).length;
+  const blockedDomainsCount = (activeChild.customDomains || []).filter(
+    (d) => d.mode !== 'allow'
+  ).length;
 
   const { policyId, isActive, version, hmacPreview, updatedAt } = resolvePolicyMeta(activeChild);
 
-  const isDeviceSynced =
-    Boolean(activeDevice) &&
-    isActive &&
-    (version == null || activeDevice.policyVersion === version);
+  const hasSyncStatus = Boolean(activeDevice) && isActive && version != null;
+  const isDeviceSynced = hasSyncStatus && activeDevice.policyVersion === version;
+  const syncStatusText = hasSyncStatus
+    ? isDeviceSynced
+      ? `Đồng bộ v${version}`
+      : `Chờ đồng bộ (v${activeDevice.policyVersion ?? 0} → v${version})`
+    : `Quy tắc v${version}`;
 
   return (
     <div className="rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-xs">
@@ -68,8 +74,16 @@ export default function ActivePolicyBanner({ activeChild, activeDevice }) {
           {version != null && (
             <>
               <span className="text-slate-300">·</span>
-              <span className="font-bold text-slate-600">
-                {isDeviceSynced ? `Đồng bộ v${version}` : `Quy tắc v${version}`}
+              <span
+                className={`font-bold ${
+                  hasSyncStatus
+                    ? isDeviceSynced
+                      ? 'text-emerald-700'
+                      : 'text-amber-700'
+                    : 'text-slate-600'
+                }`}
+              >
+                {syncStatusText}
               </span>
             </>
           )}
@@ -126,7 +140,8 @@ export default function ActivePolicyBanner({ activeChild, activeDevice }) {
             <div className="rounded-xl bg-sky-50/60 border border-sky-100 px-3 py-2">
               <span className="text-slate-500 font-semibold block">Lọc web</span>
               <strong className="text-slate-900 font-extrabold">
-                Chặn {blockedCatsCount}/6 nhóm · SafeSearch {activeChild.safeSearchEnabled ? 'Bật' : 'Tắt'}
+                Chặn {blockedCatsCount}/6 nhóm · {blockedDomainsCount} tên miền · SafeSearch{' '}
+                {activeChild.safeSearchEnabled ? 'Bật' : 'Tắt'}
               </strong>
             </div>
           </div>

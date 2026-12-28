@@ -348,3 +348,22 @@ Stalkerware is legitimate monitoring software repurposed for abusive surveillanc
 Phase 1 implements child-safety controls spanning monotonic clock integrity (anti-quota-bypass), NT2-compliant classification (no adult content, 6 categories), NT6 allowlist override (false-positive prevention), WebSocket urgent commands (≤5s ACK), offline event sync, data retention, and strict ownership boundaries. Anti-stalkerware guardrails ensure the tool cannot be used for covert surveillance: no location tracking, no content inspection, visible agent, full audit trail, and ownership-enforced access.
 
 **Residual risks** center on OS-level tampering (child with admin rights can disable the agent) and stalkerware policy misuse (abusive parent issuing excessive lock commands) — these require non-technical (policy, legal, educational) measures alongside the technical controls above.
+
+---
+
+## OWASP ASVS v4.0 Verification Checklist (OpenGuard Kids)
+
+| ASVS ID | Control Requirement | OpenGuard Kids Implementation | Status |
+|---|---|---|---|
+| **V2.1.1 / V2.4.1** | Password length ≥ 10 chars & Argon2id hashing | `backend/app/services/auth.py` (Argon2id via `passlib`, min 10 chars) | **PASS** |
+| **V2.2.1** | Anti-automation / brute-force lockout & IP rate limit | 5 failed logins → 15 min lockout + HMAC-hashed IP rate limiter (`login_rate_limits`) | **PASS** |
+| **V2.7.1 / V2.8.1** | Optional 2FA (TOTP) with encrypted secret & recovery codes | `parents.totp_secret_encrypted` (AES-256-GCM) + hashed single-use recovery codes | **PASS** |
+| **V3.2.1 / V3.3.1** | Cryptographically random server-side sessions & logout revocation | 32-byte URL-safe tokens stored SHA-256 hashed in `sessions` (12h TTL), revoked on logout/password reset | **PASS** |
+| **V3.4.1–V3.4.3** | Secure cookie flags (`HttpOnly`, `Secure`, `SameSite=Lax`) | `ogk_session` cookie flags enforced in `backend/app/api/auth.py` | **PASS** |
+| **V4.1.3 / V4.2.1** | Object-level ownership checks (anti-IDOR) & RBAC (`parent`, `child-view`, `admin`) | `require_child_access`, `require_device_access`, `require_roles` in `backend/app/api/deps.py` | **PASS** |
+| **V4.2.2** | CSRF protection on all state-changing endpoints | Double-submit cookie (`ogk_csrf` + `X-CSRF-Token`) + `Origin`/`Referer` allowlist (`require_csrf`) | **PASS** |
+| **V5.1.3 / V5.3.4** | Strict input validation & SQL injection prevention | Pydantic `extra="forbid"` schemas + SQLAlchemy ORM parameterized queries + CSV formula sanitization | **PASS** |
+| **V6.2.1 / V6.4.1** | Authenticated encryption at rest & key management (no hardcoded secrets) | AES-256-GCM (`OGK_AES_GCM_KEY`) for PII & events; DPAPI for Windows Agent tokens | **PASS** |
+| **V6.2.5 / V9.2.1** | Asymmetric policy integrity & TLS 1.2+ certificate pinning | Ed25519 signing (`policy_integrity.py`) + fail-closed `PolicyVerifier` + `verify_tls_pinning()` | **PASS** |
+| **V7.1.1 / V7.2.2** | No sensitive tokens/passwords in logs; immutable audit trail | Structured logging masks tokens; `audit_logs` records actor, action, encrypted old/new values | **PASS** |
+| **V8.3.4** | Data minimization & right to erasure (90-day retention) | NT2 bare-domain/process-only schema + `RetentionScheduler` (90d) + `DELETE /reports/children/{id}/data` + `wipe_cache` | **PASS** |

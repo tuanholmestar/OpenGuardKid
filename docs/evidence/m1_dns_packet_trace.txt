@@ -1,0 +1,25 @@
+=== OpenGuard Kids M1 Real LocalDNSProxy Packet Capture ===
+Timestamp (UTC): 2026-12-28T15:40:02.041475+00:00
+Proxy Listener:  127.0.0.1:61834 (ephemeral loopback; host DNS untouched)
+Upstream DNS:    1.1.1.1:53
+Note:            PCAP UDP destination port recorded as 53 for standard Wireshark DNS dissector compatibility.
+
+[Allowed (NT6 Education)] QNAME=vio.edu.vn TXID=0x1001
+  -> Query:    28 bytes | Hex: 1001010000010000000000000376696f0365647502766e0000010001
+  <- Response: 124 bytes | RCODE=0 (NOERROR) | A=['103.160.85.94', '103.160.85.90', '103.160.85.89', '103.160.85.93', '103.160.85.91', '103.160.85.92'] | RTT=85.741 ms
+  *  Event:    type=domain_query subject=vio.edu.vn details={'reason': 'nt6_allowlist'}
+
+[Blocked (Custom Domain)] QNAME=example.com TXID=0x1002
+  -> Query:    29 bytes | Hex: 100201000001000000000000076578616d706c6503636f6d0000010001
+  <- Response: 29 bytes | RCODE=3 (NXDOMAIN) | A=[] | RTT=0.322 ms
+  *  Event:    type=blocked_domain subject=example.com details={'reason': 'blocked_domain_rule'}
+
+[Blocked (Subdomain)] QNAME=sub.example.com TXID=0x1003
+  -> Query:    33 bytes | Hex: 10030100000100000000000003737562076578616d706c6503636f6d0000010001
+  <- Response: 33 bytes | RCODE=3 (NXDOMAIN) | A=[] | RTT=0.234 ms
+  *  Event:    type=blocked_domain subject=sub.example.com details={'reason': 'blocked_domain_rule'}
+
+[Blocked (Firefox DoH Canary)] QNAME=use-application-dns.net TXID=0x1004
+  -> Query:    41 bytes | Hex: 100401000001000000000000137573652d6170706c69636174696f6e2d646e73036e65740000010001
+  <- Response: 41 bytes | RCODE=3 (NXDOMAIN) | A=[] | RTT=0.216 ms
+  *  Event:    type=blocked_domain subject=use-application-dns.net details={'reason': 'doh_canary'}

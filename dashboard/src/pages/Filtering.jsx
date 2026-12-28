@@ -21,6 +21,17 @@ import {
 import ActivePolicyBanner from '../components/ActivePolicyBanner';
 import { apiClient } from '../services/apiClient';
 
+const COMMON_WEB_TLD_REGEX =
+  /\.(com|net|org|vn|io|tv|gg|co|edu|gov)(\.[a-z]{2,})?(:\d+)?$/i;
+
+function isWebDomainOrUrl(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('://') || trimmed.includes('/')) return true;
+  if (/\.exe$/i.test(trimmed)) return false;
+  return COMMON_WEB_TLD_REGEX.test(trimmed);
+}
+
 function generateRandomSha256() {
   const hex = '0123456789abcdef';
   let out = '';
@@ -253,10 +264,24 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
   const handleAddApp = async (e) => {
     e.preventDefault();
     setFormError('');
+
+    const trimmedExe = processName.trim();
+    if (isWebDomainOrUrl(trimmedExe)) {
+      setFormError(
+        'Đây là địa chỉ trang web, không phải tệp ứng dụng (.exe). Vui lòng chuyển sang thẻ "Trang web" để chặn trang web.'
+      );
+      return;
+    }
+    if (!/^[A-Za-z0-9_.\-]+$/.test(trimmedExe)) {
+      setFormError(
+        'Tên tệp chạy không hợp lệ. Chỉ nhập tên tệp .exe (VD: scratch.exe) gồm chữ cái, số, dấu chấm, gạch dưới hoặc gạch nối.'
+      );
+      return;
+    }
+
     setSubmittingApp(true);
     try {
       const effectiveHash = sha256.trim() || generateRandomSha256();
-      const trimmedExe = processName.trim();
       const cleanExe = /\.exe$/i.test(trimmedExe) ? trimmedExe : `${trimmedExe}.exe`;
 
       const res = await apiClient.addApp(
@@ -449,7 +474,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
             }`}
           >
             <Globe className="w-4 h-4" />
-            <span>Trang web</span>
+            <span>Trang web{customDomains.length > 0 ? ` (${customDomains.length})` : ''}</span>
           </button>
         </div>
       </div>
@@ -537,7 +562,6 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                   <input
                     type="text"
                     required
-                    pattern="[A-Za-z0-9_.\-]+"
                     value={processName}
                     onChange={(e) => setProcessName(e.target.value)}
                     placeholder="scratch.exe"

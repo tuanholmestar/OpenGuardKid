@@ -46,3 +46,11 @@ Thumbs.db
 
 # Build output
 dist/
+
+# Office temporary lock files & generated tool caches
+~$*.docx
+~$*.xlsx
+*.tmp
+ogk-public-key.txt
+graphify-out/
+docs/evidence/*.render.html

@@ -1,0 +1,92 @@
+{
+  "timestamp_utc": "2026-12-28T15:12:41.813199+00:00",
+  "environment": {
+    "os": "Windows 11 (10.0.26300)",
+    "python": "3.15.0",
+    "cpu_count": 16,
+    "machine": "AMD64"
+  },
+  "dns": {
+    "upstream_host": "1.1.1.1",
+    "allowed_domain": "example.org",
+    "blocked_domain": "example.com",
+    "samples_requested": 35,
+    "direct_no_agent_ms": {
+      "count": 35,
+      "min": 32.332,
+      "mean": 76.644,
+      "p50": 93.866,
+      "p95": 107.757,
+      "max": 115.06
+    },
+    "direct_failures": 0,
+    "agent_proxy_allowed_ms": {
+      "count": 35,
+      "min": 43.192,
+      "mean": 87.319,
+      "p50": 101.925,
+      "p95": 105.253,
+      "max": 140.393
+    },
+    "agent_proxy_allowed_failures": 0,
+    "agent_proxy_blocked_nxdomain_ms": {
+      "count": 35,
+      "min": 0.243,
+      "mean": 0.37,
+      "p50": 0.339,
+      "p95": 0.541,
+      "max": 0.609
+    },
+    "agent_proxy_blocked_failures": 0,
+    "csv": "docs\\evidence\\benchmark_dns.csv"
+  },
+  "agent_resources": {
+    "samples_per_phase": 35,
+    "cpu_idle_percent": {
+      "count": 35,
+      "min": 0.0,
+      "mean": 0.869,
+      "p50": 0.0,
+      "p95": 0.0,
+      "max": 30.4
+    },
+    "ram_idle_mb": {
+      "count": 35,
+      "min": 45.855,
+      "mean": 45.855,
+      "p50": 45.855,
+      "p95": 45.855,
+      "max": 45.855
+    },
+    "cpu_active_percent": {
+      "count": 35,
+      "min": 42.1,
+      "mean": 70.809,
+      "p50": 71.4,
+      "p95": 82.13,
+      "max": 91.8
+    },
+    "ram_active_mb": {
+      "count": 35,
+      "min": 45.855,
+      "mean": 45.855,
+      "p50": 45.855,
+      "p95": 45.855,
+      "max": 45.855
+    },
+    "csv": "docs\\evidence\\benchmark_agent.csv"
+  },
+  "policy_propagation": {
+    "samples": 35,
+    "pipeline": "Ed25519 sign -> SHA-256 checksum -> PolicyVerifier -> AgentPolicy.from_dict -> DNSPolicyFilter.update_from_policy",
+    "latency_ms": {
+      "count": 35,
+      "min": 0.224,
+      "mean": 0.447,
+      "p50": 0.254,
+      "p95": 0.559,
+      "max": 5.792
+    },
+    "csv": "docs\\evidence\\benchmark_policy_propagation.csv"
+  }
+}

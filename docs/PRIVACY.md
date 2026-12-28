@@ -78,4 +78,28 @@ OpenGuard Kids does **not** collect, store, or transmit:
 - **Right to erasure & Agent cache wipe (F3):**
   - `DELETE /reports/children/{child_id}/data` deletes all stored activity events for that child and queues an explicit `wipe_cache` command (plus `pending_data_wipe_at`) so the Windows Agent wipes its local SQLite event cache and cannot re-sync deleted data.
   - `DELETE /children/{child_id}` atomically cascades the child profile, devices (invalidating all device access/refresh tokens), policies, events, pairing codes, access requests, app groups, reward tasks, and revokes all linked `child-view` accounts and sessions, recording a minimal immutable audit entry.
+
+---
+
+## 5. Phiên bản dành cho trẻ đọc — "Ứng dụng này ghi nhận gì về em?" (NT1 / NT5)
+
+> Chào em! **OpenGuard Kids (bạn Guardy)** là người bạn đồng hành giúp em học tập và giải trí trên máy tính thật vui và an toàn — **không phải phần mềm theo dõi lén**.
+
+### Bạn Guardy CÓ ghi nhận gì?
+- **Tên ứng dụng em đang mở** (ví dụ: `scratch.exe`, `chrome.exe`) và **em dùng bao nhiêu phút** để nhắc em nghỉ mắt và sắp xếp giờ học – giờ chơi.
+- **Tên trang web chính** (ví dụ: `vio.edu.vn`, `youtube.com`) để giúp tránh các trang không phù hợp với lứa tuổi.
+- **Những lời nhắn em gửi cho ba mẹ** khi em bấm nút **"Xin thêm giờ"** hoặc **"Em nghĩ trang này bị chặn nhầm"**.
+
+### Bạn Guardy KHÔNG BAO GIỜ ghi nhận gì?
+- **Không chụp màn hình** và **không quay video/âm thanh** của em.
+- **Không đọc tin nhắn, email, bài làm** hay **mật khẩu** em gõ trên bàn phím.
+- **Không lưu đường link chi tiết** hay tiêu đề từng tab em mở.
+- **Không chạy ẩn:** biểu tượng bạn Guardy luôn hiển thị rõ trên thanh khay hệ thống để em biết ứng dụng đang hoạt động.
+
+### Quyền của em trên máy tính
+1. **Em luôn xem được cùng một báo cáo** với ba mẹ (trong màn hình **"Hôm nay em đã dùng gì"** và lịch sử thay đổi luật).
+2. **Em luôn có tiếng nói:** nếu em cần thêm 15 phút làm bài tập hoặc thấy một trang học tập bị chặn nhầm, em có thể bấm gửi yêu cầu cho ba mẹ ngay trên cửa sổ Guardy.
+3. **Trang học tập và hỗ trợ khẩn cấp luôn mở:** các trang trường học (`*.edu.vn`), Tổng đài Quốc gia Bảo vệ Trẻ em **111** (`tongdai111.vn`) và các số khẩn cấp (`111`, `113`, `114`, `115`) **không bao giờ bị chặn**.
+4. **Dữ liệu tự động xóa sau 90 ngày**, hoặc ba mẹ có thể xóa toàn bộ lịch sử hoạt động của em bất cứ lúc nào.
+
 - **Minimization review recommendation:** `devices.ip_address` is stored only for local LAN/VM diagnostics and is never shown to `child-view`; deployments that do not need LAN diagnostics may safely omit or hash it in future revisions.

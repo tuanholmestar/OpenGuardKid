@@ -135,7 +135,9 @@ def _sanitize_domain(raw: str) -> str:
         text = text.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
         if ":" in text and not text.startswith("["):
             text = text.split(":", 1)[0]
-    return text.strip(".").lower()
+    if text.endswith(".") and not text.endswith(".."):
+        text = text[:-1]
+    return text.lower()
 
 
 def _is_valid_domain_label(domain: str) -> bool:
@@ -151,13 +153,17 @@ def _is_valid_domain_label(domain: str) -> bool:
             return False
         if label.startswith("-") or label.endswith("-"):
             return False
-        if not all(c.isalnum() or c == "-" for c in label):
+        if not all(c.isascii() and (c.isalnum() or c == "-") for c in label):
             return False
+    if labels[-1].isdigit():
+        return False
     return True
 
 
 def validate_domains_json(value: Any) -> list[str]:
     """Validate Policy.blocked_domains_json / allowed_domains_json as unique bare domains."""
+    if value is None:
+        return []
     if not isinstance(value, list):
         raise ValueError("domains_json must be a JSON array.")
 
@@ -169,8 +175,19 @@ def validate_domains_json(value: Any) -> list[str]:
         raw = item.strip()
         if not raw:
             raise ValueError("Domain entry must not be empty.")
-        if "://" in raw or "/" in raw or "?" in raw or "#" in raw:
+        if (
+            "://" in raw
+            or "/" in raw
+            or "\\" in raw
+            or "?" in raw
+            or "#" in raw
+            or ":" in raw
+            or "@" in raw
+            or any(ch.isspace() for ch in raw)
+        ):
             raise ValueError(f"Domain entry must be a bare domain, not a URL/path: {item}")
+        if raw.startswith(".") or ".." in raw:
+            raise ValueError(f"Invalid domain: {item}. Use a bare domain (e.g. example.com).")
         cleaned = _sanitize_domain(raw)
         if not _is_valid_domain_label(cleaned):
             raise ValueError(f"Invalid domain: {item}. Use a bare domain (e.g. example.com).")

@@ -589,6 +589,17 @@ async def run_agent(
             companion_ref["ui"] = companion_ui
 
         if enable_tray and not once:
+            def _request_stop_from_tray() -> None:
+                if stop_event is None:
+                    return
+                try:
+                    if not loop.is_closed() and loop.is_running():
+                        loop.call_soon_threadsafe(stop_event.set)
+                        return
+                except RuntimeError:
+                    pass
+                stop_event.set()
+
             tray_app = AgentTrayApp(
                 status_provider=service.get_status_snapshot,
                 on_open_window=(companion_ui.show_main_window if companion_ui is not None else None),
@@ -596,7 +607,7 @@ async def run_agent(
                 on_report_false_positive=lambda val, rsn: _schedule_access_request("false_positive", val, rsn),
                 on_repair=lambda: asyncio.run_coroutine_threadsafe(_run_live_repair(), loop),
                 dispatcher=notifier,
-                on_quit=lambda: stop_event.set() if stop_event is not None else None,
+                on_quit=_request_stop_from_tray,
                 companion_ui=companion_ui,
             )
             _start_tray_or_stop(tray_app, stop_event)

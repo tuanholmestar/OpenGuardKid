@@ -15,6 +15,7 @@ connection carrying the WSS traffic.
 """
 
 import asyncio
+import inspect
 import json
 import ssl
 import time
@@ -99,10 +100,12 @@ class WebSocketAgentClient:
         tls_pins_sha256: Optional[str] = None,
         env: Optional[str] = None,
         token_provider: Optional[Callable[[], Optional[str]]] = None,
+        on_auth_refresh: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.ws_url = ws_url.rstrip("/")
         self.device_token = device_token
         self.token_provider = token_provider
+        self.on_auth_refresh = on_auth_refresh
         self.on_command = on_command
         self.connect_timeout = connect_timeout
         self.max_reconnect_delay = max_reconnect_delay
@@ -120,6 +123,8 @@ class WebSocketAgentClient:
         self._pending_acks: Dict[str, AckLatencyRecord] = {}
         self.latency_records: list[AckLatencyRecord] = []
         self._auth_failed = False
+        self._auth_refresh_attempted = False
+        self._last_failed_token: Optional[str] = None
         self._connection_count = 0
 
     @property
@@ -161,14 +166,52 @@ class WebSocketAgentClient:
     def _resolve_token(self) -> Optional[str]:
         if self.token_provider is not None:
             fresh = self.token_provider()
-            if fresh:
+            if fresh and fresh != self._last_failed_token:
                 self.device_token = fresh
                 return fresh
+        if self.device_token and self.device_token != self._last_failed_token:
+            return self.device_token
         return self.device_token or None
 
     def _headers(self) -> dict:
         token = self._resolve_token()
         return {"Authorization": f"Bearer {token}"} if token else {}
+
+    async def _try_auth_refresh(self, failed_token: Optional[str]) -> bool:
+        """Invoke ``on_auth_refresh`` at most once per consecutive auth failure.
+
+        Returns True when a fresh, different device token is obtained and stored in
+        ``self.device_token``; returns False otherwise so the loop stops without
+        infinite retries.
+        """
+        if failed_token:
+            self._last_failed_token = failed_token
+
+        if self._auth_refresh_attempted or self.on_auth_refresh is None:
+            return False
+
+        self._auth_refresh_attempted = True
+        try:
+            res = self.on_auth_refresh()
+            if asyncio.iscoroutine(res) or inspect.isawaitable(res):
+                refreshed = await res
+            else:
+                refreshed = res
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("WebSocket auth refresh callback failed: %s", exc)
+            return False
+
+        if not isinstance(refreshed, str):
+            return False
+        new_token = refreshed.strip()
+        if not new_token or new_token == (failed_token or ""):
+            return False
+
+        self.device_token = new_token
+        if self._last_failed_token == new_token:
+            self._last_failed_token = None
+        logger.info("WebSocket auth refreshed device token; retrying connection")
+        return True
 
     async def connect(self) -> bool:
         """Start the connection + auto-reconnect loop as a background task."""
@@ -181,6 +224,7 @@ class WebSocketAgentClient:
 
         self._running = True
         self._auth_failed = False
+        self._auth_refresh_attempted = False
         self._task = asyncio.create_task(self._run_loop(), name="ws-agent-loop")
         return True
 
@@ -222,67 +266,87 @@ class WebSocketAgentClient:
                         self._auth_failed = True
                         return
 
-                headers = self._headers()
-                if not headers:
+                attempted_token = self._resolve_token()
+                if not attempted_token:
                     logger.warning("WebSocket connect stopped: no device token available")
                     break
+                headers = {"Authorization": f"Bearer {attempted_token}"}
 
                 should_reconnect = False
-                async for websocket in ws_client.connect(
-                    url,
-                    additional_headers=headers,
-                    open_timeout=self.connect_timeout,
-                    ping_interval=20,
-                    ping_timeout=10,
-                    reconnect_delays=backoff_gen,
-                    ssl=(ssl_context if is_secure else None),
-                ):
-                    if not self._running or self._auth_failed:
-                        break
+                immediate_retry = False
+                try:
+                    async for websocket in ws_client.connect(
+                        url,
+                        additional_headers=headers,
+                        open_timeout=self.connect_timeout,
+                        ping_interval=20,
+                        ping_timeout=10,
+                        reconnect_delays=backoff_gen,
+                        ssl=(ssl_context if is_secure else None),
+                    ):
+                        if not self._running or self._auth_failed:
+                            break
 
-                    self._websocket = websocket
-                    self._connection_count += 1
-                    reconnect_delays = backoff_gen()
-                    logger.info("WebSocket agent client connected (connection #%d)", self._connection_count)
+                        self._websocket = websocket
+                        self._connection_count += 1
+                        connected_mono = time.monotonic()
+                        reconnect_delays = backoff_gen()
+                        logger.info("WebSocket agent client connected (connection #%d)", self._connection_count)
 
-                    try:
-                        async for raw in websocket:
-                            if not self._running:
+                        try:
+                            async for raw in websocket:
+                                self._auth_refresh_attempted = False
+                                if not self._running:
+                                    break
+                                await self._handle_message(raw)
+                            self._auth_refresh_attempted = False
+                            if self._running and not self._auth_failed:
+                                should_reconnect = True
                                 break
-                            await self._handle_message(raw)
-                        if self._running and not self._auth_failed:
+                        except websockets.ConnectionClosed as exc:
+                            close_code = (
+                                exc.rcvd.code
+                                if getattr(exc, "rcvd", None) is not None
+                                else getattr(exc, "code", None)
+                            )
+                            logger.info("WebSocket connection closed: %s", close_code)
+                            self._websocket = None
+                            # Check if auth failure
+                            if close_code in (4001, 4003, 4401, 4403):
+                                if (time.monotonic() - connected_mono) >= 5.0:
+                                    self._auth_refresh_attempted = False
+                                if await self._try_auth_refresh(attempted_token):
+                                    should_reconnect = True
+                                    immediate_retry = True
+                                    break
+                                self._auth_failed = True
+                                logger.error("WebSocket auth failed (code %s); stopping reconnect", close_code)
+                                break
+                            self._auth_refresh_attempted = False
+                            if self._running:
+                                should_reconnect = True
+                                break
+                        finally:
+                            self._websocket = None
+                except websockets.InvalidStatus as exc:
+                    # HTTP error during handshake (e.g., 401/403)
+                    status_code = getattr(exc, "status_code", None) or getattr(
+                        getattr(exc, "response", None), "status_code", None
+                    )
+                    if status_code in (401, 403):
+                        if await self._try_auth_refresh(attempted_token):
                             should_reconnect = True
-                            break
-                    except websockets.ConnectionClosed as exc:
-                        close_code = (
-                            exc.rcvd.code
-                            if getattr(exc, "rcvd", None) is not None
-                            else getattr(exc, "code", None)
-                        )
-                        logger.info("WebSocket connection closed: %s", close_code)
-                        self._websocket = None
-                        # Check if auth failure
-                        if close_code in (4001, 4003, 4401, 4403):
+                            immediate_retry = True
+                        else:
                             self._auth_failed = True
-                            logger.error("WebSocket auth failed (code %s); stopping reconnect", close_code)
-                            break
-                        if self._running:
-                            should_reconnect = True
-                            break
-                    finally:
-                        self._websocket = None
+                            logger.error("WebSocket auth rejected (HTTP %s); not reconnecting", status_code)
+                    else:
+                        logger.warning("WebSocket handshake failed (HTTP %s)", status_code)
 
                 if not should_reconnect or not self._running or self._auth_failed:
                     break
-                await asyncio.sleep(next(reconnect_delays))
-        except websockets.InvalidStatus as exc:
-            # HTTP error during handshake (e.g., 401/403)
-            status_code = getattr(exc, "status_code", None) or getattr(exc.response, "status_code", None)
-            if status_code in (401, 403):
-                self._auth_failed = True
-                logger.error("WebSocket auth rejected (HTTP %s); not reconnecting", status_code)
-            else:
-                logger.warning("WebSocket handshake failed (HTTP %s)", status_code)
+                if not immediate_retry:
+                    await asyncio.sleep(next(reconnect_delays))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -318,7 +382,7 @@ class WebSocketAgentClient:
 
         if self.on_command is not None:
             try:
-                if asyncio.iscoroutinefunction(self.on_command):
+                if inspect.iscoroutinefunction(self.on_command):
                     await self.on_command(cmd)
                 else:
                     self.on_command(cmd)

@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -92,6 +93,7 @@ class EnforcementAction:
     policy_id: str
     terminated: bool
     error: Optional[str] = None
+    mode: str = "enforcement"
 
 
 def _compute_file_sha256(path: str) -> Optional[str]:
@@ -103,6 +105,23 @@ def _compute_file_sha256(path: str) -> Optional[str]:
         return digest.hexdigest().lower()
     except OSError:
         return None
+
+
+class _BoundOrStaticTerminate:
+    """Descriptor allowing `_default_terminate` to be called on an instance or class."""
+
+    def __init__(self, func: Callable[[Optional["ProcessController"], int], Tuple[bool, Optional[str]]]):
+        self._func = func
+
+    def __get__(self, obj: Optional["ProcessController"], objtype: Any = None) -> Callable[..., Tuple[bool, Optional[str]]]:
+        if obj is None:
+            def _unbound(*args: Any) -> Tuple[bool, Optional[str]]:
+                if len(args) == 1:
+                    return self._func(None, int(args[0]))
+                return self._func(args[0], int(args[1]))
+
+            return _unbound
+        return lambda pid: self._func(obj, int(pid))
 
 
 class ProcessController:
@@ -159,22 +178,125 @@ class ProcessController:
                 continue
         return result
 
-    @staticmethod
-    def _default_terminate(pid: int) -> Tuple[bool, Optional[str]]:
+    @_BoundOrStaticTerminate
+    def _default_terminate(self: Optional["ProcessController"], pid: int) -> Tuple[bool, Optional[str]]:
+        if self is not None:
+            protected_names = self.protected_processes
+            protected_pids = self.protected_pids
+        else:
+            protected_names = {name.casefold() for name in PROTECTED_PROCESSES}
+            protected_pids = {os.getpid()}
+            try:
+                protected_pids.add(os.getppid())
+            except Exception:
+                pass
+
+        if pid in protected_pids or pid <= 4:
+            return False, f"Protected PID: {pid}"
+
         try:
             proc = psutil.Process(pid)
-            proc.terminate()
-            try:
-                proc.wait(timeout=2.0)
-            except psutil.TimeoutExpired:
-                proc.kill()
-            return True, None
         except psutil.NoSuchProcess:
             return True, None
         except psutil.AccessDenied as error:
             return False, f"Access denied: {error}"
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             return False, str(error)
+
+        try:
+            proc_name = proc.name() if callable(getattr(proc, "name", None)) else str(getattr(proc, "name", "") or "")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            proc_name = ""
+        if isinstance(proc_name, str) and proc_name and proc_name.casefold() in protected_names:
+            return False, f"Protected process: {proc_name}"
+
+        # 1. Enumerate and terminate child processes first (skipping protected processes/PIDs).
+        targeted_children: List[Any] = []
+        try:
+            raw_children = proc.children(recursive=True) or []
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            raw_children = []
+        except Exception:  # noqa: BLE001
+            raw_children = []
+
+        for child in raw_children:
+            child_pid = getattr(child, "pid", None)
+            if isinstance(child_pid, int) and (child_pid in protected_pids or child_pid <= 4):
+                continue
+            try:
+                c_name = child.name() if callable(getattr(child, "name", None)) else str(getattr(child, "name", "") or "")
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                c_name = ""
+            if isinstance(c_name, str) and c_name and c_name.casefold() in protected_names:
+                continue
+            try:
+                child.terminate()
+                targeted_children.append(child)
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied as error:
+                logger.warning("Access denied terminating child pid=%s: %s", child_pid, error)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("Error terminating child pid=%s: %s", child_pid, error)
+
+        # 2. Terminate target parent process.
+        try:
+            proc.terminate()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied as error:
+            return False, f"Access denied: {error}"
+        except Exception as error:  # noqa: BLE001
+            return False, str(error)
+
+        # 3. Wait up to 2.0s across children + parent, then kill() any survivors.
+        deadline = time.monotonic() + 2.0
+        for target in [*targeted_children, proc]:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                target.wait(timeout=remaining)
+            except psutil.TimeoutExpired:
+                try:
+                    target.kill()
+                    try:
+                        target.wait(timeout=0.5)
+                    except (psutil.TimeoutExpired, psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                except psutil.NoSuchProcess:
+                    pass
+                except psutil.AccessDenied as error:
+                    if target is proc:
+                        return False, f"Access denied: {error}"
+                    logger.warning(
+                        "Access denied killing child pid=%s: %s",
+                        getattr(target, "pid", "?"),
+                        error,
+                    )
+                except Exception as error:  # noqa: BLE001
+                    if target is proc:
+                        return False, str(error)
+            except psutil.NoSuchProcess:
+                pass
+            except psutil.AccessDenied as error:
+                if target is proc:
+                    return False, f"Access denied: {error}"
+            except Exception as error:  # noqa: BLE001
+                if target is proc:
+                    return False, str(error)
+
+        # 4. Verify process is genuinely no longer running before claiming success.
+        try:
+            still_running = bool(proc.is_running())
+        except psutil.NoSuchProcess:
+            still_running = False
+        except psutil.AccessDenied as error:
+            return False, f"Access denied: {error}"
+        except Exception as error:  # noqa: BLE001
+            return False, str(error)
+
+        if still_running:
+            return False, f"Process {pid} is still running after termination attempt"
+        return True, None
 
     def is_protected(self, proc: ProcessInfo) -> bool:
         """Return True if the process must never be terminated."""
@@ -334,6 +456,7 @@ class ProcessController:
             if not matched:
                 continue
 
+            mode = "monitor" if self.dry_run else "enforcement"
             if self.dry_run:
                 terminated, error = False, None
             else:
@@ -346,6 +469,7 @@ class ProcessController:
                 policy_id=policy_id,
                 terminated=terminated,
                 error=error,
+                mode=mode,
             )
             actions.append(action)
             logger.info(
@@ -403,6 +527,7 @@ class ProcessController:
             ):
                 continue
 
+            mode = "monitor" if self.dry_run else "enforcement"
             if self.dry_run:
                 terminated, error = False, None
             else:
@@ -415,6 +540,7 @@ class ProcessController:
                 policy_id=policy.policy_id,
                 terminated=terminated,
                 error=error,
+                mode=mode,
             )
             actions.append(action)
             logger.info(

@@ -111,6 +111,9 @@ SAFESEARCH_A_RECORDS: Dict[str, str] = {
     "m.youtube.com": "216.239.38.120",
 }
 
+# Browser DoH canary domains (e.g. Firefox disables DoH when receiving NXDOMAIN).
+DOH_CANARY_DOMAINS: Tuple[str, ...] = ("use-application-dns.net",)
+
 # Common DNS-over-HTTPS endpoints. Blocking these prevents browsers using
 # the default proxy while leaving ordinary education/emergency domains intact.
 DOH_ENDPOINT_DOMAINS: Tuple[str, ...] = (
@@ -122,6 +125,7 @@ DOH_ENDPOINT_DOMAINS: Tuple[str, ...] = (
     "doh.opendns.com",
     "dns.adguard-dns.com",
     "family.adguard-dns.com",
+    *DOH_CANARY_DOMAINS,
 )
 
 
@@ -323,6 +327,11 @@ class DNSPolicyFilter:
         for nt6_domain in NT6_MANDATORY_ALLOWLIST:
             if domain_matches(domain, nt6_domain):
                 return DNSDecision(action="allow", domain=domain, reason="nt6_allowlist")
+
+        # Browser DoH canary domains must return NXDOMAIN (reason="doh_canary") per F2.
+        for canary_domain in DOH_CANARY_DOMAINS:
+            if domain_matches(domain, canary_domain):
+                return DNSDecision(action="block", domain=domain, reason="doh_canary")
 
         # Browser DNS-over-HTTPS endpoints must not bypass the local DNS policy.
         for doh_domain in DOH_ENDPOINT_DOMAINS:
@@ -980,7 +989,8 @@ class LocalDNSProxy:
         if decision.action == "block":
             if self.on_event:
                 self.on_event("blocked_domain", decision.domain, {"reason": decision.reason})
-            return build_blocked_response(packet, query, use_nxdomain=self.use_nxdomain)
+            force_nxdomain = self.use_nxdomain or decision.reason == "doh_canary"
+            return build_blocked_response(packet, query, use_nxdomain=force_nxdomain)
 
         if decision.action == "safesearch" and decision.redirect_ip and query.qtype == QTYPE_A:
             if self.on_event:

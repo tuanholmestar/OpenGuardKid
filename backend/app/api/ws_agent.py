@@ -14,6 +14,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -26,6 +27,8 @@ from backend.app.models import Command, Device
 from backend.app.services.auth import _hash_token
 
 router = APIRouter(tags=["Agent WebSocket"])
+
+logger = logging.getLogger(__name__)
 
 WS_CLOSE_TOKEN_EXPIRED = 4001
 
@@ -124,7 +127,10 @@ def _extract_token(websocket: WebSocket) -> str | None:
     if auth and auth.lower().startswith("bearer "):
         return auth.split(" ", 1)[1].strip()
     # Backward-compat fallback: query param (deprecated — token in URL is a leak risk)
-    return websocket.query_params.get("token")
+    query_token = websocket.query_params.get("token")
+    if query_token:
+        logger.debug("WebSocket auth using deprecated query parameter fallback")
+    return query_token
 
 
 @router.websocket("/ws/agent")
@@ -138,11 +144,13 @@ async def agent_websocket(websocket: WebSocket) -> None:
     """
     token = _extract_token(websocket)
     if not token:
+        logger.warning("WebSocket auth rejected: missing bearer token")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     token_hash = _hash_token(token)
     device_id: str | None = None
+    expired_device_id: str | None = None
     close_code: int | None = None
 
     with _ws_db_session(websocket) as db:
@@ -158,16 +166,35 @@ async def agent_websocket(websocket: WebSocket) -> None:
                 expires_at = expires_at.replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc) >= expires_at:
                 close_code = WS_CLOSE_TOKEN_EXPIRED
+                expired_device_id = device.id
             else:
                 device_id = device.id
         else:
             device_id = device.id
 
+    if close_code == WS_CLOSE_TOKEN_EXPIRED:
+        # Accept then immediately close (without registering in ConnectionManager)
+        # so real ASGI/Uvicorn WebSocket clients receive close frame 4001 instead
+        # of Starlette/Uvicorn turning a pre-accept close into HTTP 403.
+        logger.info(
+            "WebSocket access token expired for device_id=%s; closing with code %d",
+            expired_device_id,
+            WS_CLOSE_TOKEN_EXPIRED,
+        )
+        await websocket.accept()
+        await websocket.close(code=WS_CLOSE_TOKEN_EXPIRED, reason="token_expired")
+        return
+
     if close_code is not None or device_id is None:
+        logger.warning(
+            "WebSocket auth rejected: invalid or inactive device (code=%d)",
+            close_code or status.WS_1008_POLICY_VIOLATION,
+        )
         await websocket.close(code=close_code or status.WS_1008_POLICY_VIOLATION)
         return
 
     await manager.connect(device_id, websocket)
+    logger.info("WebSocket connected for device_id=%s", device_id)
     try:
         while True:
             raw = await websocket.receive_text()

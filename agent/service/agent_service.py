@@ -4,6 +4,7 @@ and Backend heartbeat + policy + event + command sync."""
 
 import asyncio
 import json
+import threading
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
@@ -127,6 +128,7 @@ class AgentService:
         self.last_dns_tamper_check: Optional[datetime] = None
         self._dns_tamper_active: bool = self.store.get_state("dns_tamper_state") == "tampered"
 
+        self._state_lock = threading.RLock()
         self.command_state = CommandState()
         self._restore_persisted_pause()
         self.backend_online: bool = False
@@ -160,6 +162,8 @@ class AgentService:
         self._access_request_states: Dict[str, str] = {}
         self._dns_notify_dedup: Dict[str, float] = {}
         self._dns_notify_dedup_seconds: float = 15.0
+        self._blocked_app_dedup: Dict[Tuple[Any, Any, str, str, bool], float] = {}
+        self._blocked_app_dedup_seconds: float = 30.0
 
         # WebSocket urgent-command client (sub-second command delivery).
         self.ws_client: Optional[WebSocketAgentClient] = None
@@ -347,16 +351,17 @@ class AgentService:
 
     def _restore_persisted_pause(self, now: Optional[datetime] = None) -> None:
         """Reload any non-expired `paused_until` from SQLite `agent_state` across restarts."""
-        raw = self.store.get_state("paused_until")
-        if not raw:
-            return
-        parsed = parse_iso_utc(raw)
-        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        if parsed is not None and ref_now < parsed:
-            self.command_state.paused_until = parsed
-        else:
-            self.command_state.paused_until = None
-            self.store.delete_state("paused_until")
+        with self._state_lock:
+            raw = self.store.get_state("paused_until")
+            if not raw:
+                return
+            parsed = parse_iso_utc(raw)
+            ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+            if parsed is not None and ref_now < parsed:
+                self.command_state.paused_until = parsed
+            else:
+                self.command_state.paused_until = None
+                self.store.delete_state("paused_until")
 
     def _persist_pause_state(
         self,
@@ -365,25 +370,27 @@ class AgentService:
     ) -> None:
         """Persist or clear `paused_until` (UTC ISO) in SQLite `agent_state`."""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        if paused_until is not None:
-            paused_utc = (
-                paused_until.astimezone(timezone.utc)
-                if paused_until.tzinfo is not None
-                else paused_until.replace(tzinfo=timezone.utc)
-            )
-            if ref_now < paused_utc:
-                self.command_state.paused_until = paused_utc
-                self.store.set_state("paused_until", paused_utc.isoformat(), ref_now)
-                return
-        self.command_state.paused_until = None
-        self.store.delete_state("paused_until")
+        with self._state_lock:
+            if paused_until is not None:
+                paused_utc = (
+                    paused_until.astimezone(timezone.utc)
+                    if paused_until.tzinfo is not None
+                    else paused_until.replace(tzinfo=timezone.utc)
+                )
+                if ref_now < paused_utc:
+                    self.command_state.paused_until = paused_utc
+                    self.store.set_state("paused_until", paused_utc.isoformat(), ref_now)
+                    return
+            self.command_state.paused_until = None
+            self.store.delete_state("paused_until")
 
     def _check_pause_expiry(self, now: datetime) -> bool:
         """Auto-expire persisted `paused_until` cleanly (including offline)."""
-        if self.command_state.expire_pause_if_needed(now):
-            self.store.delete_state("paused_until")
-            return True
-        return False
+        with self._state_lock:
+            if self.command_state.expire_pause_if_needed(now):
+                self.store.delete_state("paused_until")
+                return True
+            return False
 
     def _execute_wipe_cache(self, cmd_id: str, now: datetime) -> int:
         """Idempotently wipe ONLY cached local events in SQLite and clear in-memory buffers."""
@@ -395,6 +402,7 @@ class AgentService:
 
         deleted_count = self.store.wipe_cached_events()
         self._dns_notify_dedup.clear()
+        self._blocked_app_dedup.clear()
         self._fraction_key = None
         self._fraction_seconds = 0.0
         if clean_id:
@@ -457,35 +465,47 @@ class AgentService:
     def get_status_snapshot(self, now: Optional[datetime] = None) -> TrayStatusSnapshot:
         """Build a live status snapshot for Tray UI and CLI status views."""
         now = now or datetime.now(timezone.utc)
-        self._check_pause_expiry(now)
         paired = bool(self.device_token_provider and self.device_token_provider())
-        state = self.previous_sample.state if self.previous_sample else "active"
-        if self.policy is not None:
-            local_date = self.policy.local_date(now)
-            used_min = self.store.daily_usage_seconds(local_date) // 60
-            base_quota = self.policy.quota_for(now.astimezone(ZoneInfo(self.policy.timezone)))
-            quota_min = base_quota + self.command_state.effective_bonus_minutes(local_date)
-            remaining_min = max(0, quota_min - used_min)
-            policy_name = self.policy.name or self.policy.policy_id
-        else:
-            local_date = now.astimezone().date()
-            used_min = self.store.daily_usage_seconds(local_date) // 60
-            quota_min = 0
-            remaining_min = 0
-            policy_name = ""
+        with self._state_lock:
+            self._check_pause_expiry(now)
+            policy = self.policy
+            previous_sample = self.previous_sample
+            online = self.backend_online
+            dns_proxy_active = self.dns_proxy_active
+            is_locked = self.command_state.is_locked
+            lock_message = self.command_state.lock_message
+            paused_until = (
+                self.command_state.paused_until
+                if self.command_state.is_paused(now)
+                else None
+            )
+            state = previous_sample.state if previous_sample else "active"
+            if policy is not None:
+                local_date = policy.local_date(now)
+                used_min = self.store.daily_usage_seconds(local_date) // 60
+                base_quota = policy.quota_for(now.astimezone(ZoneInfo(policy.timezone)))
+                quota_min = base_quota + self.command_state.effective_bonus_minutes(local_date)
+                remaining_min = max(0, quota_min - used_min)
+                policy_name = policy.name or policy.policy_id
+            else:
+                local_date = now.astimezone().date()
+                used_min = self.store.daily_usage_seconds(local_date) // 60
+                quota_min = 0
+                remaining_min = 0
+                policy_name = ""
 
         return TrayStatusSnapshot(
             paired=paired,
-            online=self.backend_online,
+            online=online,
             state=state,
             used_minutes=used_min,
             quota_minutes=quota_min,
             remaining_minutes=remaining_min,
-            is_locked=self.command_state.is_locked,
-            lock_message=self.command_state.lock_message,
-            paused_until=self.command_state.paused_until if self.command_state.is_paused(now) else None,
+            is_locked=is_locked,
+            lock_message=lock_message,
+            paused_until=paused_until,
             policy_name=policy_name,
-            dns_proxy_active=self.dns_proxy_active,
+            dns_proxy_active=dns_proxy_active,
         )
 
     def refresh_policy(self, now: datetime, force: bool = False) -> None:
@@ -758,6 +778,16 @@ class AgentService:
             return hb_result
 
         self.backend_online = True
+
+        latest_token = self._current_token() or device_token
+        if latest_token and (
+            latest_token != device_token
+            or (
+                self.ws_client is not None
+                and latest_token != self.ws_client.device_token
+            )
+        ):
+            self._schedule_ws_ensure(latest_token)
 
         # Anchor monotonic clock to server time so usage intervals measured
         # with time.monotonic() can be expressed as wall-clock estimates and
@@ -1077,8 +1107,47 @@ class AgentService:
             return []
         return self.ws_client.latency_records
 
+    async def _refresh_ws_auth(self) -> Optional[str]:
+        """Attempt to obtain a fresh device token after a WebSocket auth rejection."""
+        failed_token = self.ws_client.device_token if self.ws_client is not None else None
+        latest = self._current_token()
+        if latest and latest != failed_token:
+            return latest
+        if self.http_client is not None and self.http_client.refresh_callback is not None:
+            try:
+                refreshed = await self.http_client._invoke_refresh_callback(failed_token or "")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("WebSocket HTTP token refresh failed: %s", exc)
+                refreshed = None
+            if refreshed and refreshed != failed_token:
+                return refreshed
+        latest = self._current_token()
+        if latest and latest != failed_token:
+            return latest
+        return None
+
+    def _schedule_ws_ensure(self, device_token: str) -> None:
+        """Best-effort, non-blocking trigger to reconnect WebSocket after token refresh."""
+        if not device_token:
+            return
+        try:
+            task = asyncio.create_task(
+                self._ensure_ws_client(device_token),
+                name="ws-ensure-after-refresh",
+            )
+            self._ws_connect_task = task
+            task.add_done_callback(
+                lambda t: logger.debug("Background WS reconnect error: %s", t.exception())
+                if not t.cancelled() and t.exception() is not None
+                else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping background WS reconnect: %s", exc)
+
     async def _ensure_ws_client(self, device_token: str) -> None:
-        """Lazily create and connect the WebSocket urgent-command client."""
+        """Lazily create and connect (or recover after token refresh) the WebSocket urgent-command client."""
+        if not device_token:
+            return
         if self.ws_client is not None and self.ws_client.is_connected:
             return
         if self.ws_client is None:
@@ -1089,16 +1158,36 @@ class AgentService:
                 tls_pins_sha256=(self.config.tls_pins_sha256 if self.config else None),
                 env=(self.config.env if self.config else ENV_PRODUCTION),
                 token_provider=self.device_token_provider,
+                on_auth_refresh=self._refresh_ws_auth,
             )
+            await self.ws_client.connect()
+            return
+
+        if self.ws_client._auth_failed:
+            if device_token != self.ws_client.device_token:
+                logger.info("Reconnecting WebSocket client with refreshed device token")
+                await self.ws_client.disconnect()
+                self.ws_client.device_token = device_token
+                self.ws_client._auth_failed = False
+                await self.ws_client.connect()
+            return
+
         if not self.ws_client.is_connected:
             await self.ws_client.connect()
 
     async def _stop_ws_client(self) -> None:
         """Disconnect the WebSocket urgent-command client."""
+        connect_task = self._ws_connect_task
+        self._ws_connect_task = None
+        if connect_task is not None and not connect_task.done():
+            connect_task.cancel()
+            try:
+                await connect_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
         if self.ws_client is not None:
             await self.ws_client.disconnect()
             self.ws_client = None
-        self._ws_connect_task = None
 
     async def _handle_urgent_command(self, cmd: UrgentCommand) -> None:
         """Apply an urgent command pushed over WebSocket and send ACK.
@@ -1223,6 +1312,45 @@ class AgentService:
                 today=local_date,
             )
 
+    def _log_blocked_app_event(
+        self,
+        *,
+        now: datetime,
+        policy_id: Any,
+        pid: Any,
+        process_name: str,
+        reason: str,
+        terminated: bool,
+        details: Dict[str, Any],
+    ) -> bool:
+        """Log `blocked_app` while deduplicating identical tuples within 30s (monotonic)."""
+        dedup_key = (
+            policy_id,
+            pid,
+            (process_name or "").strip().casefold(),
+            reason,
+            bool(terminated),
+        )
+        mono_ts = monotonic_now()
+        last_emitted = self._blocked_app_dedup.get(dedup_key)
+        if (
+            last_emitted is not None
+            and (mono_ts - last_emitted) < self._blocked_app_dedup_seconds
+        ):
+            return False
+
+        self._blocked_app_dedup[dedup_key] = mono_ts
+        cutoff = mono_ts - max(120.0, self._blocked_app_dedup_seconds * 4.0)
+        for stale_k in [k for k, v in self._blocked_app_dedup.items() if v < cutoff]:
+            self._blocked_app_dedup.pop(stale_k, None)
+
+        return self.store.log_event(
+            "blocked_app",
+            now,
+            subject=process_name,
+            details=details,
+        )
+
     def _evaluate_policy(self, sample: ActivitySample, now: datetime) -> None:
         assert self.policy is not None
         local_date = self.policy.local_date(now)
@@ -1334,18 +1462,25 @@ class AgentService:
             )
             self.last_enforcement_actions.extend(actions)
             for action in actions:
-                self.store.log_event(
-                    "blocked_app",
-                    now,
-                    subject=action.process_name,
-                    details={
-                        "policy_id": action.policy_id,
-                        "pid": action.pid,
-                        "reason": action.reason,
-                        "terminated": action.terminated,
-                    },
+                details: Dict[str, Any] = {
+                    "policy_id": action.policy_id,
+                    "pid": action.pid,
+                    "reason": action.reason,
+                    "terminated": action.terminated,
+                    "mode": action.mode,
+                }
+                if action.error:
+                    details["error"] = action.error
+                emitted = self._log_blocked_app_event(
+                    now=now,
+                    policy_id=action.policy_id,
+                    pid=action.pid,
+                    process_name=action.process_name,
+                    reason=action.reason,
+                    terminated=action.terminated,
+                    details=details,
                 )
-                if self.notifier is not None:
+                if emitted and self.notifier is not None:
                     self.notifier.notify_app_blocked(action.process_name, action.reason)
 
     def _evaluate_app_groups(
@@ -1377,6 +1512,11 @@ class AgentService:
         sample_is_protected = sample.app_name.casefold() in protected_names
         reason_text = f"Hết ngân sách nhóm {exceeded_group.name}"
         policy_id = self.policy.policy_id if self.policy is not None else "app_group"
+        default_mode = (
+            "monitor"
+            if (self.process_controller is None or self.process_controller.dry_run)
+            else "enforcement"
+        )
 
         if self.process_controller is not None:
             actions = self.process_controller.enforce_app_group(
@@ -1384,49 +1524,67 @@ class AgentService:
                 policy_id=policy_id,
             )
             self.last_enforcement_actions.extend(actions)
+            any_emitted = False
             for action in actions:
-                self.store.log_event(
-                    "blocked_app",
-                    now,
-                    subject=action.process_name,
-                    details={
-                        "policy_id": action.policy_id,
-                        "group_id": exceeded_group.id,
-                        "group_name": exceeded_group.name,
-                        "pid": action.pid,
-                        "reason": reason_text,
-                        "terminated": action.terminated,
-                    },
-                )
+                details = {
+                    "policy_id": action.policy_id,
+                    "group_id": exceeded_group.id,
+                    "group_name": exceeded_group.name,
+                    "pid": action.pid,
+                    "reason": reason_text,
+                    "terminated": action.terminated,
+                    "mode": action.mode,
+                }
+                if action.error:
+                    details["error"] = action.error
+                if self._log_blocked_app_event(
+                    now=now,
+                    policy_id=action.policy_id,
+                    pid=action.pid,
+                    process_name=action.process_name,
+                    reason=reason_text,
+                    terminated=action.terminated,
+                    details=details,
+                ):
+                    any_emitted = True
             if not actions and not sample_is_protected:
-                self.store.log_event(
-                    "blocked_app",
-                    now,
-                    subject=sample.app_name,
+                if self._log_blocked_app_event(
+                    now=now,
+                    policy_id=policy_id,
+                    pid=None,
+                    process_name=sample.app_name,
+                    reason=reason_text,
+                    terminated=False,
                     details={
                         "policy_id": policy_id,
                         "group_id": exceeded_group.id,
                         "group_name": exceeded_group.name,
                         "reason": reason_text,
                         "terminated": False,
+                        "mode": default_mode,
                     },
-                )
-            if self.notifier is not None and not sample_is_protected:
+                ):
+                    any_emitted = True
+            if any_emitted and self.notifier is not None and not sample_is_protected:
                 self.notifier.notify_app_blocked(sample.app_name, reason_text)
         elif not sample_is_protected:
-            self.store.log_event(
-                "blocked_app",
-                now,
-                subject=sample.app_name,
+            emitted = self._log_blocked_app_event(
+                now=now,
+                policy_id=policy_id,
+                pid=None,
+                process_name=sample.app_name,
+                reason=reason_text,
+                terminated=False,
                 details={
                     "policy_id": policy_id,
                     "group_id": exceeded_group.id,
                     "group_name": exceeded_group.name,
                     "reason": reason_text,
                     "terminated": False,
+                    "mode": "monitor",
                 },
             )
-            if self.notifier is not None:
+            if emitted and self.notifier is not None:
                 self.notifier.notify_app_blocked(sample.app_name, reason_text)
 
     def _sync_pending_events(self, now: datetime) -> None:

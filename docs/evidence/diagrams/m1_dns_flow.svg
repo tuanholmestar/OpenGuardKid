@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="310" viewBox="0 0 880 310">
+  <defs>
+    <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#15803d"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b91c1c"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; }
+      .t { font-size: 14px; font-weight: 700; fill: #0f172a; text-anchor: middle; }
+      .b { fill: #f8fafc; stroke: #334155; stroke-width: 1.8; rx: 8; }
+      .l { font-size: 12px; font-weight: 700; fill: #0f172a; text-anchor: middle; }
+      .s { font-size: 10.5px; fill: #334155; text-anchor: middle; }
+      .eg { stroke: #15803d; stroke-width: 2; fill: none; marker-end: url(#arrG); }
+      .er { stroke: #b91c1c; stroke-width: 2; fill: none; marker-end: url(#arrR); }
+    </style>
+  </defs>
+  <rect width="880" height="310" fill="#ffffff"/>
+  <text x="440" y="24" class="t">Luồng gói tin DNS: Domain Được Phép (xanh) vs Domain Bị Chặn (đỏ)</text>
+
+  <rect x="25" y="45" width="130" height="40" class="b"/><text x="90" y="70" class="l">Browser / App</text>
+  <rect x="195" y="45" width="145" height="40" class="b"/><text x="267" y="70" class="l">Stub Resolver</text>
+  <rect x="380" y="45" width="160" height="40" class="b"/><text x="460" y="70" class="l">Agent DNS Proxy</text>
+  <rect x="575" y="45" width="135" height="40" class="b"/><text x="642" y="70" class="l">DNSPolicyFilter</text>
+  <rect x="740" y="45" width="120" height="40" class="b"/><text x="800" y="70" class="l">Upstream DNS</text>
+
+  <line x1="90" y1="85" x2="90" y2="290" stroke="#cbd5e1" stroke-dasharray="4,4"/>
+  <line x1="267" y1="85" x2="267" y2="290" stroke="#cbd5e1" stroke-dasharray="4,4"/>
+  <line x1="460" y1="85" x2="460" y2="290" stroke="#cbd5e1" stroke-dasharray="4,4"/>
+  <line x1="642" y1="85" x2="642" y2="290" stroke="#cbd5e1" stroke-dasharray="4,4"/>
+  <line x1="800" y1="85" x2="800" y2="290" stroke="#cbd5e1" stroke-dasharray="4,4"/>
+
+  <text x="20" y="108" font-size="11" font-weight="700" fill="#15803d">1. Allowed (vd: vio.edu.vn / example.org)</text>
+  <path d="M 90 120 L 265 120" class="eg"/><text x="177" y="115" class="s">DNS Query</text>
+  <path d="M 267 132 L 458 132" class="eg"/><text x="362" y="127" class="s">UDP 127.0.0.1:53</text>
+  <path d="M 460 144 L 640 144" class="eg"/><text x="550" y="139" class="s">evaluate() -> ALLOW</text>
+  <path d="M 460 158 L 798 158" class="eg"/><text x="630" y="153" class="s">Forward UDP 53 (1.1.1.1)</text>
+  <path d="M 800 174 L 92 174" class="eg"/><text x="450" y="169" class="s">DNS A/AAAA Response + log event domain_query</text>
+
+  <text x="20" y="205" font-size="11" font-weight="700" fill="#b91c1c">2. Blocked (vd: example.com / sub.example.com)</text>
+  <path d="M 90 218 L 265 218" class="er"/><text x="177" y="213" class="s">DNS Query</text>
+  <path d="M 267 232 L 458 232" class="er"/><text x="362" y="227" class="s">UDP 127.0.0.1:53</text>
+  <path d="M 460 246 L 640 246" class="er"/><text x="550" y="241" class="s">evaluate() -> BLOCK (subdomain match)</text>
+  <path d="M 460 266 L 92 266" class="er"/><text x="276" y="261" class="s">NXDOMAIN (RCODE=3) / 0.0.0.0 + log blocked_domain + Guardy Popup (NT4)</text>
+</svg>
