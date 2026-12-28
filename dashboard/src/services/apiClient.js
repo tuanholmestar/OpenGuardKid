@@ -250,6 +250,16 @@ function formatSyncTime(raw) {
   return new Date(ms).toLocaleString('vi-VN');
 }
 
+function formatPausedUntil(raw) {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  if (/^\d{1,2}:\d{2}$/.test(text)) return text;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return text;
+  return new Date(ms).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+}
+
 function normalizeDevice(d) {
   const lastSeenMs = d.last_seen_at ? Date.parse(d.last_seen_at) : 0;
   const lastSyncMs = d.last_sync ? Date.parse(d.last_sync) : 0;
@@ -265,7 +275,7 @@ function normalizeDevice(d) {
     os: d.os || d.os_version || 'Windows x64',
     online: isOnline,
     isLocked: Boolean(d.is_locked),
-    pausedUntil: d.paused_until || null,
+    pausedUntil: formatPausedUntil(d.paused_until),
     lockMessage: d.lock_message || '',
     agentVersion: d.agent_version || 'unknown',
     lastSync: formatSyncTime(d.last_sync || d.last_seen_at || 'Chưa đồng bộ'),
