@@ -331,6 +331,20 @@ class NotificationDispatcher:
             message or "Phụ huynh đã tạm khóa thiết bị này.",
         )
 
+    def notify_eye_break(
+        self,
+        interval_minutes: int = 20,
+        break_seconds: int = 20,
+    ) -> None:
+        """Dispatch a gentle non-blocking 20-20-20 eye-break reminder."""
+        self.notify(
+            "OpenGuard Kids — Nghỉ mắt 20-20-20",
+            (
+                f"Bé đã dùng máy {interval_minutes} phút rồi! "
+                f"Hãy nhìn xa 6 mét trong {break_seconds} giây để bảo vệ mắt nhé!"
+            ),
+        )
+
     def notify_access_request_resolved(
         self,
         request_type_label: str,

@@ -45,4 +45,5 @@ class HeartbeatResponse(BaseModel):
     # Server timestamp
     server_time: str
     pending_data_wipe_at: Optional[str] = None
+    paused_until: Optional[datetime] = None
 

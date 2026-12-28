@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List, Optional
 import hashlib
@@ -234,7 +235,17 @@ def create_policy(
         raise HTTPException(status_code=422, detail=str(e))
 
     db.add(policy)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        err = str(exc).lower()
+        if "uq_policies_child_version" in err or "policies.child_id" in err or "unique" in err:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Policy version conflict; please retry",
+            )
+        raise
     db.refresh(policy)
 
     # Audit log
@@ -327,7 +338,17 @@ def update_policy(
         raise HTTPException(status_code=422, detail=str(e))
 
     db.add(new_policy)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        err = str(exc).lower()
+        if "uq_policies_child_version" in err or "policies.child_id" in err or "unique" in err:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Policy version conflict; please retry",
+            )
+        raise
     db.refresh(new_policy)
 
     # Audit log
@@ -400,7 +421,17 @@ def activate_policy(
 
     # Activate this policy
     policy.is_active = True
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        err = str(exc).lower()
+        if "uq_policies_active_per_child" in err or "unique" in err:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Policy version conflict; please retry",
+            )
+        raise
     db.refresh(policy)
 
     # Audit log

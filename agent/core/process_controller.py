@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import psutil
 
+from agent.core.app_groups import is_sha256_identifier, normalize_app_identifier
 from agent.core.logging import get_logger
 from agent.core.policy import AgentPolicy
 
@@ -278,6 +279,84 @@ class ProcessController:
             return "quota_exceeded"
 
         return None
+
+    def resolve_executable_sha256(self, app_name: str) -> Optional[str]:
+        """Resolve lowercase SHA-256 hash for a running process matching `app_name`."""
+        target = (app_name or "").strip().casefold()
+        if not target:
+            return None
+        for proc in self._enumerate():
+            if proc.name.casefold() == target and proc.exe:
+                digest = self._hash_provider(proc.exe)
+                if digest:
+                    return normalize_app_identifier(digest)
+        return None
+
+    def enforce_app_group(
+        self,
+        group: Any,
+        *,
+        policy_id: str = "app_group",
+    ) -> List[EnforcementAction]:
+        """Terminate running processes belonging to an exceeded limited custom app group.
+
+        Unlimited groups (`daily_limit_min=None`), `PROTECTED_PROCESSES`, and own/parent
+        PIDs are never terminated. Respects `self.dry_run`.
+        """
+        if group is None or getattr(group, "daily_limit_min", None) is None:
+            return []
+
+        sha_idents: Set[str] = set()
+        name_idents: Set[str] = set()
+        for ident in getattr(group, "app_identifiers", ()) or ():
+            norm = normalize_app_identifier(ident)
+            if not norm:
+                continue
+            if is_sha256_identifier(norm):
+                sha_idents.add(norm)
+            else:
+                name_idents.add(norm)
+
+        if not sha_idents and not name_idents:
+            return []
+
+        actions: List[EnforcementAction] = []
+        reason = f"app_group_exceeded:{group.id}"
+        for proc in self._enumerate():
+            if self.is_protected(proc):
+                continue
+
+            matched = proc.name.casefold() in name_idents
+            if not matched and sha_idents and proc.exe:
+                proc_hash = self._hash_provider(proc.exe)
+                if proc_hash and normalize_app_identifier(proc_hash) in sha_idents:
+                    matched = True
+            if not matched:
+                continue
+
+            if self.dry_run:
+                terminated, error = False, None
+            else:
+                terminated, error = self._terminate(proc.pid)
+
+            action = EnforcementAction(
+                pid=proc.pid,
+                process_name=proc.name,
+                reason=reason,
+                policy_id=policy_id,
+                terminated=terminated,
+                error=error,
+            )
+            actions.append(action)
+            logger.info(
+                "App-group enforcement: %s (pid=%d, group=%s, terminated=%s)",
+                proc.name,
+                proc.pid,
+                group.id,
+                terminated,
+            )
+
+        return actions
 
     def enforce(
         self,

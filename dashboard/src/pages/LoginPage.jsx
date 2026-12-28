@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -17,10 +17,18 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
   const [showPassword, setShowPassword] = useState(false);
   const [useTotp, setUseTotp] = useState(false);
   const [totpCode, setTotpCode] = useState('');
+  const [totpPrompt, setTotpPrompt] = useState('');
+  const totpInputRef = useRef(null);
 
   const [loading, setLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (useTotp && totpPrompt) {
+      totpInputRef.current?.focus();
+    }
+  }, [useTotp, totpPrompt]);
 
   const handleDemoQuickLogin = async () => {
     setError('');
@@ -43,6 +51,7 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setTotpPrompt('');
     setLoading(true);
     try {
       const res = await apiClient.login({
@@ -52,7 +61,16 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
       });
       onLoginSuccess(res);
     } catch (err) {
-      setError(err.message || 'Đăng nhập không thành công.');
+      const msg = err?.message || 'Đăng nhập không thành công.';
+      if (err?.status === 401 && /totp|2 yếu tố|2fa/i.test(msg)) {
+        setUseTotp(true);
+        setTotpPrompt(
+          'Tài khoản đang bật bảo mật 2 bước (2FA). Vui lòng nhập mã 6 số từ ứng dụng xác thực hoặc mã dự phòng XXXX-XXXX.'
+        );
+        setTimeout(() => totpInputRef.current?.focus(), 0);
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -144,20 +162,25 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
             </div>
 
             {useTotp && (
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                  Mã xác thực 6 số
+              <div className="space-y-1.5 animate-pop-in">
+                <label htmlFor="login-totp" className="block text-xs font-extrabold text-slate-700">
+                  Mã xác thực 2 bước (6 số hoặc mã dự phòng)
                 </label>
+                {totpPrompt && (
+                  <p className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] font-bold text-amber-950">
+                    {totpPrompt}
+                  </p>
+                )}
                 <input
+                  id="login-totp"
+                  ref={totpInputRef}
                   type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
+                  maxLength={32}
                   required
                   value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full rounded-2xl border-2 border-slate-200 px-4 py-2.5 text-sm font-mono font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  onChange={(e) => setTotpCode(e.target.value.replace(/[^A-Za-z0-9-]/g, '').toUpperCase())}
+                  placeholder="123456 hoặc ABCD-EFGH"
+                  className="w-full rounded-2xl border-2 border-sky-300 px-4 py-2.5 text-sm font-mono font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-sky-400"
                 />
               </div>
             )}

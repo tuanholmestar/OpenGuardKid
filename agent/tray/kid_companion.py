@@ -1011,7 +1011,25 @@ class KidCompanionUI:
                 dedup_key=f"bonus:{lower_msg}",
             )
 
-        # 10. Request sent confirmations / generic notices
+        # 10. 20-20-20 eye-break gentle cheerful reminder
+        if "nghỉ mắt" in lower_title or "20-20-20" in lower_title:
+            return self.show_notice(
+                "👀 Nghỉ mắt 20-20-20 cùng Guardy!",
+                raw_msg,
+                mood="happy",
+                dedup_key=f"eye_break:{lower_msg}",
+            )
+
+        # 11. Transparent DNS change notice
+        if "dns" in lower_title:
+            return self.show_notice(
+                "🛡️ Thông báo cài đặt DNS",
+                raw_msg,
+                mood="alert",
+                dedup_key=f"dns_notice:{lower_msg}",
+            )
+
+        # 12. Request sent confirmations / generic notices
         clean_heading = raw_title.replace("OpenGuard Kids —", "").strip() or "💌 Tin nhắn từ Guardy"
         if clean_heading == "OpenGuard Kids":
             clean_heading = "💌 Tin nhắn từ Guardy"

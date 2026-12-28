@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 from typing import Optional
@@ -11,7 +12,10 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.app.api.health import router as health_router
 from backend.app.api.auth import router as auth_router
+from backend.app.api.admin import router as admin_router
 from backend.app.api.children import router as children_router
+from backend.app.api.app_groups import router as app_groups_router
+from backend.app.api.reward_tasks import router as reward_tasks_router
 from backend.app.api.devices import router as devices_router
 from backend.app.api.pairing import router as pairing_router
 from backend.app.api.heartbeat import router as heartbeat_router
@@ -24,11 +28,13 @@ from backend.app.api.reports import router as reports_router
 from backend.app.api.access_requests import router as access_requests_router
 from backend.app.api.ws_agent import router as ws_agent_router
 from backend.app.core.config import ALLOWED_ORIGINS, BACKEND_DIR
+from backend.app.services.retention import retention_scheduler, should_autostart_retention
 
 DEFAULT_DASHBOARD_DIST_DIR = BACKEND_DIR.parent / "dashboard" / "dist"
 
 RESERVED_SPA_PREFIXES: frozenset[str] = frozenset(
     {
+        "admin",
         "auth",
         "children",
         "devices",
@@ -48,6 +54,7 @@ RESERVED_SPA_PREFIXES: frozenset[str] = frozenset(
         "redoc",
     }
 )
+RESERVED_API_PREFIXES = RESERVED_SPA_PREFIXES
 
 
 def should_serve_dashboard(dist_dir: Optional[Path] = None) -> bool:
@@ -127,7 +134,18 @@ def configure_dashboard_spa(
     return True
 
 
-app = FastAPI(title="OpenGuard Kids Backend")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Manage background services across application startup and shutdown."""
+    if should_autostart_retention():
+        retention_scheduler.start()
+    try:
+        yield
+    finally:
+        await retention_scheduler.stop()
+
+
+app = FastAPI(title="OpenGuard Kids Backend", lifespan=lifespan)
 
 # CORS configuration for Dashboard - use config for credentials support
 app.add_middleware(
@@ -141,7 +159,10 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(children_router)
+app.include_router(app_groups_router)
+app.include_router(reward_tasks_router)
 app.include_router(devices_router)
 app.include_router(pairing_router)
 app.include_router(heartbeat_router)

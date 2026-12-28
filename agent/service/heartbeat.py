@@ -27,6 +27,7 @@ class HeartbeatResult:
     commands: List[Dict[str, Any]] = field(default_factory=list)
     server_time: Optional[str] = None
     pending_data_wipe_at: Optional[str] = None
+    paused_until: Optional[str] = None
     error: Optional[str] = None
     status_code: Optional[int] = None
 
@@ -133,4 +134,5 @@ async def send_heartbeat(
         commands=commands,
         server_time=response.get("server_time"),
         pending_data_wipe_at=response.get("pending_data_wipe_at"),
+        paused_until=response.get("paused_until"),
     )

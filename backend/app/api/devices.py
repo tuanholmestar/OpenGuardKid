@@ -53,6 +53,7 @@ def _device_to_response(device: Device) -> DeviceResponse:
         last_seen_at=device.last_seen_at.isoformat() if device.last_seen_at else None,
         applied_policy_version=device.applied_policy_version,
         pending_data_wipe_at=device.pending_data_wipe_at.isoformat() if device.pending_data_wipe_at else None,
+        data_wipe_completed_at=device.data_wipe_completed_at.isoformat() if device.data_wipe_completed_at else None,
         created_at=device.created_at.isoformat() if device.created_at else None,
         updated_at=device.updated_at.isoformat() if device.updated_at else None,
     )
@@ -316,7 +317,7 @@ async def send_device_command(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> DeviceCommandResponse:
-    """Send command to device (lock, unlock, bonus_15m, pause_2h). Parent must own the device through child."""
+    """Send command to device (lock, unlock, bonus_15m, pause_2h, wipe_cache). Parent must own the device through child."""
     _, parent = auth
 
     try:
@@ -340,6 +341,7 @@ async def send_device_command(
         "is_locked": device.is_locked,
         "lock_message": device.lock_message,
         "paused_until": device.paused_until.isoformat() if device.paused_until else None,
+        "pending_data_wipe_at": device.pending_data_wipe_at.isoformat() if device.pending_data_wipe_at else None,
         "bonus_today_min": get_effective_bonus_today_min(child, today),
     }
 
@@ -384,9 +386,15 @@ async def send_device_command(
         feedback_title = "Bonus Time Granted"
         feedback_detail = f"15 minutes bonus time granted for device '{device.name}'."
     elif data.command == "pause_2h":
-        device.paused_until = now + timedelta(hours=2)
+        # Strictly cap pause at server now + 2 hours (never stack or extend beyond 2h)
+        max_pause_until = now + timedelta(hours=2)
+        device.paused_until = max_pause_until
         feedback_title = "Device Paused"
         feedback_detail = f"Device '{device.name}' paused for 2 hours."
+    elif data.command == "wipe_cache":
+        device.pending_data_wipe_at = now
+        feedback_title = "Cache Wipe Requested"
+        feedback_detail = f"Data wipe requested for device '{device.name}'."
     else:
         raise HTTPException(status_code=422, detail="Invalid command")
 
@@ -399,6 +407,7 @@ async def send_device_command(
         "is_locked": device.is_locked,
         "lock_message": device.lock_message,
         "paused_until": device.paused_until.isoformat() if device.paused_until else None,
+        "pending_data_wipe_at": device.pending_data_wipe_at.isoformat() if device.pending_data_wipe_at else None,
         "bonus_today_min": get_effective_bonus_today_min(child, today),
     }
     from backend.app.services.audit_log import create_audit_log
@@ -416,15 +425,18 @@ async def send_device_command(
     # Create command record for tracking and Agent acknowledgement
     command_id = secrets.token_urlsafe(24)
     expires_at = now + timedelta(hours=24)
+    parameters: Dict[str, Any] = {
+        "message": data.message,
+        "child_id": data.child_id,
+    }
+    if data.command == "wipe_cache":
+        parameters["requested_at"] = now.isoformat()
     command = Command(
         id=command_id,
         device_id=device.id,
         command_type=data.command,
         status="pending",
-        parameters_json={
-            "message": data.message,
-            "child_id": data.child_id,
-        },
+        parameters_json=parameters,
         issued_by=parent.id,
         expires_at=expires_at,
     )

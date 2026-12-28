@@ -5,7 +5,7 @@ from typing import Optional, List, Any, Literal
 from datetime import datetime
 
 
-CommandType = Literal["lock", "unlock", "bonus_15m", "pause_2h"]
+CommandType = Literal["lock", "unlock", "bonus_15m", "pause_2h", "wipe_cache"]
 CommandStatus = Literal["pending", "acknowledged", "expired", "rejected"]
 
 
@@ -15,7 +15,7 @@ class CommandCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     child_id: str = Field(..., min_length=1, max_length=64)
-    command: CommandType = Field(..., pattern="^(lock|unlock|bonus_15m|pause_2h)$")
+    command: CommandType = Field(..., pattern="^(lock|unlock|bonus_15m|pause_2h|wipe_cache)$")
     message: Optional[str] = Field(default=None, max_length=255)
 
 

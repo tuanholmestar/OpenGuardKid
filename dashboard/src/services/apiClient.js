@@ -91,7 +91,8 @@ async function request(path, options = {}) {
       response.status === 401 &&
       unauthorizedHandler &&
       !path.startsWith('/auth/me') &&
-      !path.startsWith('/auth/login')
+      !path.startsWith('/auth/login') &&
+      !path.startsWith('/auth/2fa/')
     ) {
       unauthorizedHandler(detail);
     }
@@ -116,7 +117,128 @@ function normalizeUser(user) {
     email: user.email,
     fullName: user.full_name || user.fullName || user.email,
     role: user.role || 'parent',
+    totpEnabled: Boolean(user.totp_enabled ?? user.totpEnabled ?? false),
+    childViewChildId: user.child_view_child_id || user.childViewChildId || user.child_id || null,
   };
+}
+
+function normalizeChildViewAccount(acc) {
+  if (!acc) return null;
+  return {
+    id: acc.id,
+    email: acc.email,
+    fullName: acc.full_name || acc.fullName || acc.email,
+    role: acc.role || 'child-view',
+    childId: acc.child_id || acc.childId || '',
+    isActive: Boolean(acc.is_active ?? acc.isActive ?? true),
+    createdAt: acc.created_at || acc.createdAt || '',
+  };
+}
+
+function normalizeAppGroup(group) {
+  if (!group) return null;
+  return {
+    id: group.id,
+    childId: group.child_id || group.childId || '',
+    name: group.name || '',
+    description: group.description ?? null,
+    dailyLimitMin:
+      group.daily_limit_min !== undefined
+        ? group.daily_limit_min
+        : group.dailyLimitMin !== undefined
+          ? group.dailyLimitMin
+          : null,
+    isArchived: Boolean(group.is_archived ?? group.isArchived ?? false),
+    items: Array.isArray(group.items)
+      ? group.items.map((item) => ({
+          id: item.id,
+          appIdentifier: item.app_identifier || item.appIdentifier || '',
+          displayName: item.display_name ?? item.displayName ?? null,
+        }))
+      : [],
+    createdAt: group.created_at || group.createdAt || '',
+    updatedAt: group.updated_at || group.updatedAt || '',
+  };
+}
+
+function normalizeAppGroupUsage(res) {
+  return {
+    childId: res?.child_id || res?.childId || '',
+    date: res?.date || new Date().toISOString().slice(0, 10),
+    groups: Array.isArray(res?.groups)
+      ? res.groups.map((g) => ({
+          groupId: g.group_id || g.groupId || '',
+          name: g.name || '',
+          dailyLimitMin:
+            g.daily_limit_min !== undefined
+              ? g.daily_limit_min
+              : g.dailyLimitMin !== undefined
+                ? g.dailyLimitMin
+                : null,
+          usedMin: Number(g.used_min ?? g.usedMin ?? 0),
+          remainingMin:
+            g.remaining_min !== undefined
+              ? g.remaining_min
+              : g.remainingMin !== undefined
+                ? g.remainingMin
+                : null,
+          exceeded: Boolean(g.exceeded),
+        }))
+      : [],
+  };
+}
+
+function normalizeRewardTask(task) {
+  if (!task) return null;
+  return {
+    id: task.id,
+    childId: task.child_id || task.childId || '',
+    parentId: task.parent_id || task.parentId || '',
+    title: task.title || '',
+    description: task.description ?? null,
+    rewardMinutes: Number(task.reward_minutes ?? task.rewardMinutes ?? 0),
+    dueAt: task.due_at ?? task.dueAt ?? null,
+    status: task.status || 'assigned',
+    childNote: task.child_note ?? task.childNote ?? null,
+    parentNote: task.parent_note ?? task.parentNote ?? null,
+    submittedAt: task.submitted_at ?? task.submittedAt ?? null,
+    resolvedAt: task.resolved_at ?? task.resolvedAt ?? null,
+    creditedAt: task.credited_at ?? task.creditedAt ?? null,
+    createdAt: task.created_at || task.createdAt || '',
+    updatedAt: task.updated_at || task.updatedAt || '',
+  };
+}
+
+function normalizeAppIdentifierInput(raw) {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  if (!cleaned) {
+    throw new ApiError('Tên ứng dụng (app_identifier) không được để trống.', 422);
+  }
+  if (cleaned.length > 128 || /[\x00-\x1f/\\]|\/\//.test(cleaned)) {
+    throw new ApiError(
+      'Định danh ứng dụng phải là tên tiến trình (VD: steam.exe) hoặc mã SHA-256 64 ký tự hex.',
+      422
+    );
+  }
+  return cleaned;
+}
+
+function toAppGroupItemsPayload(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => {
+      if (typeof item === 'string') {
+        const appIdentifier = normalizeAppIdentifierInput(item);
+        return { app_identifier: appIdentifier, display_name: null };
+      }
+      const appIdentifier = normalizeAppIdentifierInput(
+        item?.app_identifier ?? item?.appIdentifier ?? ''
+      );
+      const rawDisplay = item?.display_name ?? item?.displayName ?? null;
+      const displayName = rawDisplay && String(rawDisplay).trim() ? String(rawDisplay).trim() : null;
+      return { app_identifier: appIdentifier, display_name: displayName };
+    })
+    .filter(Boolean);
 }
 
 function formatSyncTime(raw) {
@@ -296,11 +418,165 @@ async function saveAndActivatePolicyReal(childId, partialPayload) {
   };
 }
 
+async function hydrateChildViewStateReal(effectiveUser) {
+  const auditRes = await request('/audit-logs?page=1&page_size=50').catch(() => ({ logs: [] }));
+  const normalizedAuditLogs = (auditRes?.logs || []).map(normalizeAuditLog);
+
+  const scopedChildId =
+    effectiveUser?.childViewChildId ||
+    effectiveUser?.child_view_child_id ||
+    effectiveUser?.childId ||
+    normalizedAuditLogs.find((l) => l.childId)?.childId ||
+    null;
+
+  if (!scopedChildId) {
+    return {
+      parentName: effectiveUser?.fullName || 'Góc nhìn của Bé',
+      children: [
+        {
+          id: effectiveUser?.id || 'child-view-self',
+          name: effectiveUser?.fullName || 'Bé',
+          age: 9,
+          usedTodayMin: 0,
+          dailyLimitMin: 90,
+          bonusTodayMin: 0,
+          groupUsage: { study: 0, games: 0, entertainment: 0 },
+          devices: [],
+          requests: [],
+          rewardTasks: [],
+          appGroups: [],
+          schedule: {
+            weekdayLimitMin: 90,
+            weekendLimitMin: 150,
+            groupLimits: {
+              studyUnlimited: true,
+              studyMin: 120,
+              gamesMin: 45,
+              entertainmentMin: 45,
+            },
+            matrix: buildDefaultMatrix(),
+          },
+          policyMeta: {
+            policyId: 'Chưa kích hoạt',
+            version: null,
+            isActive: false,
+            policyName: '',
+            updatedAt: '—',
+            hmacDigest: '',
+            algorithm: 'Ed25519 / HMAC-SHA256',
+          },
+          safeSearchEnabled: true,
+          customDomains: [],
+          apps: [],
+          webCategories: structuredClone(INITIAL_MOCK_STATE.children[0].webCategories),
+          report: { blockedCountWeek: 0, dailyUsage: [], topApps: [], topDomains: [] },
+        },
+      ],
+      nt6Allowlist: structuredClone(INITIAL_MOCK_STATE.nt6Allowlist),
+      auditLogs: normalizedAuditLogs,
+      events: [],
+    };
+  }
+
+  const [childRes, activePolRes, quotaRes, tasksRes, groupsRes, groupsUsageRes] = await Promise.all([
+    request(`/children/${encodeURIComponent(scopedChildId)}`).catch(() => null),
+    request(`/children/${encodeURIComponent(scopedChildId)}/policies/active`).catch(() => null),
+    request(`/reports/quota-usage?child_id=${encodeURIComponent(scopedChildId)}`).catch(() => null),
+    request(`/children/${encodeURIComponent(scopedChildId)}/reward-tasks`).catch(() => ({ tasks: [] })),
+    request(`/children/${encodeURIComponent(scopedChildId)}/app-groups`).catch(() => ({ groups: [] })),
+    request(`/children/${encodeURIComponent(scopedChildId)}/app-groups/usage`).catch(() => null),
+  ]);
+
+  const pol = activePolRes?.policy;
+  const blockedCatIds = new Set(pol?.blocked_web_categories || []);
+  const baseCategories = structuredClone(INITIAL_MOCK_STATE.children[0].webCategories).map(
+    (cat) => ({ ...cat, blocked: blockedCatIds.has(cat.id) })
+  );
+  const gl = pol?.group_limits || {};
+  const usedTodayMin = Math.round(Number(quotaRes?.used_today_min ?? 0));
+  const bonusTodayMin = Math.round(
+    Number(quotaRes?.bonus_today_min ?? childRes?.bonus_today_min ?? 0)
+  );
+  const dailyLimit =
+    quotaRes?.limit_min != null
+      ? Math.round(Number(quotaRes.limit_min))
+      : quotaRes?.effective_limit_min != null
+        ? Math.round(Number(quotaRes.effective_limit_min))
+        : (pol?.weekday_limit_min ?? 90) + bonusTodayMin;
+
+  const hydratedChild = {
+    id: childRes?.id || scopedChildId,
+    name: childRes?.name || effectiveUser?.fullName || 'Bé',
+    age: childRes?.age ?? 9,
+    usedTodayMin,
+    dailyLimitMin: dailyLimit,
+    bonusTodayMin,
+    groupUsage: { study: 0, games: 0, entertainment: 0 },
+    devices: [],
+    requests: [],
+    rewardTasks: Array.isArray(tasksRes?.tasks) ? tasksRes.tasks.map(normalizeRewardTask) : [],
+    appGroups: Array.isArray(groupsRes?.groups) ? groupsRes.groups.map(normalizeAppGroup) : [],
+    appGroupsUsage: groupsUsageRes ? normalizeAppGroupUsage(groupsUsageRes) : null,
+    schedule: {
+      weekdayLimitMin: pol?.weekday_limit_min ?? 90,
+      weekendLimitMin: pol?.weekend_limit_min ?? 150,
+      groupLimits: {
+        studyUnlimited: gl.study_unlimited ?? true,
+        studyMin: gl.study_min ?? 120,
+        gamesMin: gl.games_min ?? 45,
+        entertainmentMin: gl.entertainment_min ?? 45,
+      },
+      matrix:
+        Array.isArray(pol?.schedule_matrix) && pol.schedule_matrix.length === 7
+          ? pol.schedule_matrix
+          : buildDefaultMatrix(),
+    },
+    policyMeta: {
+      policyId: pol?.id || 'Chưa kích hoạt',
+      version: activePolRes?.policy_version ?? pol?.version ?? null,
+      isActive: Boolean(pol && (pol.is_active ?? true)),
+      policyName: pol?.name || '',
+      updatedAt: pol?.created_at || '—',
+      hmacDigest: activePolRes?.hmac_signature || '',
+      algorithm: 'Ed25519 / HMAC-SHA256',
+    },
+    safeSearchEnabled: pol?.safe_search_enabled ?? true,
+    customDomains: [
+      ...(pol?.blocked_domains || []).map((d) => ({ id: `dom:blocked:${d}`, domain: d, mode: 'block', note: '', addedAt: '—' })),
+      ...(pol?.allowed_domains || []).map((d) => ({ id: `dom:allow:${d}`, domain: d, mode: 'allow', note: '', addedAt: '—' })),
+    ],
+    apps: Array.isArray(pol?.app_rules)
+      ? pol.app_rules.map((r) => ({
+          id: r.id,
+          name: r.name,
+          processName: r.process_name || r.processName,
+          sha256: r.sha256,
+          group: r.group,
+          blocked: Boolean(r.blocked),
+        }))
+      : [],
+    webCategories: baseCategories,
+    report: { blockedCountWeek: 0, dailyUsage: [], topApps: [], topDomains: [] },
+  };
+
+  return {
+    parentName: effectiveUser?.fullName || hydratedChild.name,
+    children: [hydratedChild],
+    nt6Allowlist: structuredClone(INITIAL_MOCK_STATE.nt6Allowlist),
+    auditLogs: normalizedAuditLogs,
+    events: [],
+  };
+}
+
 async function hydrateDashboardStateReal(sessionUser = null) {
   if (sessionUser) {
     lastRealSessionUser = sessionUser;
   }
   const effectiveUser = sessionUser || lastRealSessionUser;
+
+  if (effectiveUser?.role === 'child-view') {
+    return hydrateChildViewStateReal(effectiveUser);
+  }
 
   const [childrenRes, devicesRes, auditRes] = await Promise.all([
     request('/children'),
@@ -741,6 +1017,131 @@ const mockUsers = new Map([
 let failedLoginCount = 0;
 let lockedUntilEpoch = 0;
 
+// Wave 2B Mock Stores (F5 Child-View, F1 App Groups, F1 Reward Tasks, F5 TOTP 2FA)
+function buildInitialMockChildViewAccounts() {
+  return new Map([
+    [
+      'child-1',
+      [
+        {
+          id: 'cv-demo-1',
+          email: 'beminh@openguardkid.com',
+          fullName: 'Góc xem Bé Minh',
+          role: 'child-view',
+          childId: 'child-1',
+          isActive: true,
+          createdAt: '2026-11-26T08:30:00Z',
+        },
+      ],
+    ],
+  ]);
+}
+
+function buildInitialMockAppGroups() {
+  return new Map([
+    [
+      'child-1',
+      [
+        {
+          id: 'grp-games-1',
+          childId: 'child-1',
+          name: 'Nhóm Trò chơi',
+          description: 'Giới hạn thời gian chơi game mỗi ngày',
+          dailyLimitMin: 45,
+          isArchived: false,
+          items: [
+            { id: 'agi-1', appIdentifier: 'robloxplayerbeta.exe', displayName: 'Roblox Player' },
+            { id: 'agi-2', appIdentifier: 'steam.exe', displayName: 'Steam Client' },
+          ],
+          createdAt: '2026-11-25T09:00:00Z',
+          updatedAt: '2026-11-26T09:00:00Z',
+        },
+        {
+          id: 'grp-study-1',
+          childId: 'child-1',
+          name: 'Nhóm Học tập',
+          description: 'Không giới hạn cho ứng dụng học tập',
+          dailyLimitMin: null,
+          isArchived: false,
+          items: [
+            { id: 'agi-3', appIdentifier: 'scratch.exe', displayName: 'Scratch Desktop' },
+          ],
+          createdAt: '2026-11-25T09:05:00Z',
+          updatedAt: '2026-11-26T09:05:00Z',
+        },
+      ],
+    ],
+  ]);
+}
+
+function buildInitialMockRewardTasks() {
+  return new Map([
+    [
+      'child-1',
+      [
+        {
+          id: 'task-demo-1',
+          childId: 'child-1',
+          parentId: 'parent-1',
+          title: 'Dọn gọn góc học tập',
+          description: 'Xếp sách vở gọn gàng trước bữa tối',
+          rewardMinutes: 15,
+          dueAt: null,
+          status: 'submitted',
+          childNote: 'Con dọn xong sạch sẽ rồi ạ!',
+          parentNote: null,
+          submittedAt: '2026-11-26T17:15:00Z',
+          resolvedAt: null,
+          creditedAt: null,
+          createdAt: '2026-11-26T15:00:00Z',
+          updatedAt: '2026-11-26T17:15:00Z',
+        },
+        {
+          id: 'task-demo-2',
+          childId: 'child-1',
+          parentId: 'parent-1',
+          title: 'Hoàn thành bài tập Toán trên VioEdu',
+          description: 'Làm xong chủ đề Phép nhân',
+          rewardMinutes: 20,
+          dueAt: null,
+          status: 'assigned',
+          childNote: null,
+          parentNote: null,
+          submittedAt: null,
+          resolvedAt: null,
+          creditedAt: null,
+          createdAt: '2026-11-26T16:00:00Z',
+          updatedAt: '2026-11-26T16:00:00Z',
+        },
+      ],
+    ],
+  ]);
+}
+
+let mockChildViewAccounts = buildInitialMockChildViewAccounts();
+let mockAppGroups = buildInitialMockAppGroups();
+let mockRewardTasks = buildInitialMockRewardTasks();
+let mockTotpState = {
+  enabled: false,
+  secret: null,
+  recoveryCodes: [],
+};
+
+function generateMockRecoveryCodes(count = 8) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const codes = [];
+  for (let i = 0; i < count; i += 1) {
+    let part1 = '';
+    let part2 = '';
+    for (let j = 0; j < 4; j += 1) {
+      part1 += chars[Math.floor(Math.random() * chars.length)];
+      part2 += chars[Math.floor(Math.random() * chars.length)];
+    }
+    codes.push(`${part1}-${part2}`);
+  }
+  return codes;
+}
+
 function readMockSession() {
   if (typeof window === 'undefined') return null;
   try {
@@ -782,6 +1183,10 @@ export const apiClient = {
     failedLoginCount = 0;
     lockedUntilEpoch = 0;
     lastRealSessionUser = null;
+    mockChildViewAccounts = buildInitialMockChildViewAccounts();
+    mockAppGroups = buildInitialMockAppGroups();
+    mockRewardTasks = buildInitialMockRewardTasks();
+    mockTotpState = { enabled: false, secret: null, recoveryCodes: [] };
     writeMockSession(null);
   },
 
@@ -860,8 +1265,23 @@ export const apiClient = {
       );
     }
 
-    if (totpCode && !/^\d{6}$/.test(totpCode.trim())) {
-      throw new ApiError('Mã xác thực 2 yếu tố (TOTP) phải gồm 6 chữ số.', 422);
+    if (record.isActive === false) {
+      throw new ApiError('Tài khoản đã bị thu hồi hoặc vô hiệu hóa.', 401);
+    }
+
+    if (record.role === 'parent' && mockTotpState.enabled) {
+      const cleanedCode = String(totpCode || '').trim().toUpperCase();
+      if (!cleanedCode) {
+        throw new ApiError('Yêu cầu mã xác thực 2 yếu tố (TOTP).', 401);
+      }
+      const isRecovery = mockTotpState.recoveryCodes.includes(cleanedCode);
+      if (isRecovery) {
+        mockTotpState.recoveryCodes = mockTotpState.recoveryCodes.filter((c) => c !== cleanedCode);
+      } else if (!/^\d{6}$/.test(cleanedCode)) {
+        throw new ApiError('Mã xác thực 2 yếu tố (TOTP) không hợp lệ.', 401);
+      }
+    } else if (totpCode && !/^(?:\d{6}|[A-Za-z0-9]{4}-[A-Za-z0-9]{4})$/.test(totpCode.trim())) {
+      throw new ApiError('Mã xác thực 2 yếu tố (TOTP) phải gồm 6 chữ số hoặc mã dự phòng XXXX-XXXX.', 422);
     }
 
     failedLoginCount = 0;
@@ -870,10 +1290,17 @@ export const apiClient = {
       email: record.email,
       fullName: record.fullName,
       role: record.role,
+      totpEnabled: record.role === 'parent' ? mockTotpState.enabled : false,
+      childViewChildId: record.childViewChildId || null,
     };
     mockStore.parentName = record.fullName;
     writeMockSession(sessionUser);
     pushAudit(`Phụ huynh (${record.fullName})`, 'Chưa đăng nhập', 'Đăng nhập phiên mới (12 giờ)');
+    if (sessionUser.role === 'child-view' && sessionUser.childViewChildId) {
+      const cloned = cloneState();
+      cloned.children = cloned.children.filter((c) => c.id === sessionUser.childViewChildId);
+      return { user: sessionUser, state: cloned };
+    }
     return { user: sessionUser, state: cloneState() };
   },
 
@@ -960,7 +1387,12 @@ export const apiClient = {
       return hydrateDashboardStateReal(sessionUser);
     }
     await delay(80);
-    return cloneState();
+    const cloned = cloneState();
+    const effective = sessionUser || readMockSession();
+    if (effective?.role === 'child-view' && effective?.childViewChildId) {
+      cloned.children = cloned.children.filter((c) => c.id === effective.childViewChildId);
+    }
+    return cloned;
   },
 
   async getDeviceStatus(childId, deviceId) {
@@ -1773,14 +2205,709 @@ export const apiClient = {
     };
   },
 
-  async exportReportCsv(childId, childSnapshot = null) {
-    const child = childSnapshot || (isMockModeActive() ? findChild(childId) : null);
-    if (!child) throw new ApiError('Chưa có dữ liệu báo cáo để xuất CSV.', 404);
-    const csv = buildReportCsv(child);
-    triggerDownload(
-      new Blob([csv], { type: 'text/csv;charset=utf-8' }),
-      `ogk-report-${child.id}.csv`
+  async downloadReportCsv(child, days = 7) {
+    if (!child || !child.id) {
+      throw new ApiError('Chưa có dữ liệu báo cáo để xuất CSV.', 404);
+    }
+    const clampedDays = Math.min(90, Math.max(1, Number(days) || 7));
+
+    if (!isMockModeActive()) {
+      let response;
+      try {
+        response = await fetch(
+          `${API_BASE_URL}/reports/export/csv?child_id=${encodeURIComponent(child.id)}&days=${encodeURIComponent(clampedDays)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'text/csv, application/json' },
+            credentials: 'include',
+          }
+        );
+      } catch {
+        throw new ApiError(
+          'Không thể kết nối tới máy chủ OGK-Server. Vui lòng kiểm tra mạng hoặc trạng thái backend.',
+          0
+        );
+      }
+
+      if (!response.ok) {
+        let detail = `Lỗi xuất CSV (${response.status})`;
+        try {
+          const errBody = await response.json();
+          detail = errBody.detail || errBody.message || detail;
+        } catch {
+          // keep default detail
+        }
+        if (response.status === 401 && unauthorizedHandler) {
+          unauthorizedHandler(detail);
+        }
+        throw new ApiError(detail, response.status);
+      }
+
+      const disposition = response.headers?.get?.('content-disposition') || '';
+      const fnMatch = disposition.match(/filename="?([^";]+)"?/i);
+      const filename = fnMatch ? fnMatch[1] : `openguard-report-${child.id}.csv`;
+      const csvText =
+        typeof response.text === 'function'
+          ? await response.text()
+          : '';
+      if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        triggerDownload(new Blob([csvText], { type: 'text/csv;charset=utf-8' }), filename);
+      }
+      return { filename, csvText };
+    }
+
+    const csvText = buildReportCsv(child);
+    const filename = `ogk-report-${child.id}.csv`;
+    if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      triggerDownload(new Blob([csvText], { type: 'text/csv;charset=utf-8' }), filename);
+    }
+    return { filename, csvText };
+  },
+
+  async exportReportCsv(childId, childSnapshot = null, days = 7) {
+    const child = childSnapshot || (isMockModeActive() ? findChild(childId) : { id: childId });
+    return this.downloadReportCsv(child, days);
+  },
+
+  // -------------------------------------------------------------------------
+  // Wave 2B — F5 Delegated Child-View Accounts
+  // -------------------------------------------------------------------------
+  async listChildViewAccounts(childId) {
+    if (!isMockModeActive()) {
+      const res = await request(`/children/${encodeURIComponent(childId)}/child-view`);
+      const list = Array.isArray(res?.accounts) ? res.accounts : [];
+      return { accounts: list.map(normalizeChildViewAccount) };
+    }
+    await delay(80);
+    findChild(childId);
+    const list = mockChildViewAccounts.get(childId) || [];
+    return { accounts: structuredClone(list) };
+  },
+
+  async createChildViewAccount(childId, { email, password, fullName = '' }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+    const cleanFullName = String(fullName || '').trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new ApiError('Email tài khoản xem của bé không hợp lệ.', 422);
+    }
+    if (cleanPassword.length < 10) {
+      throw new ApiError('Mật khẩu tài khoản của bé phải có tối thiểu 10 ký tự (F5).', 422);
+    }
+
+    if (!isMockModeActive()) {
+      const payload = { email: cleanEmail, password: cleanPassword };
+      if (cleanFullName) payload.full_name = cleanFullName;
+      const res = await request(`/children/${encodeURIComponent(childId)}/child-view`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      return normalizeChildViewAccount(res);
+    }
+
+    await delay(140);
+    const child = findChild(childId);
+    if (mockUsers.has(cleanEmail)) {
+      throw new ApiError('Email này đã được đăng ký trước đó.', 409);
+    }
+    const existingAll = Array.from(mockChildViewAccounts.values()).flat();
+    if (existingAll.some((a) => a.email === cleanEmail)) {
+      throw new ApiError('Email này đã được đăng ký trước đó.', 409);
+    }
+
+    const account = {
+      id: `cv-${Date.now().toString(36)}`,
+      email: cleanEmail,
+      fullName: cleanFullName || `Child View (${child.name})`,
+      role: 'child-view',
+      childId: child.id,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    };
+    const current = mockChildViewAccounts.get(child.id) || [];
+    mockChildViewAccounts.set(child.id, [account, ...current]);
+    mockUsers.set(cleanEmail, {
+      id: account.id,
+      email: cleanEmail,
+      password: cleanPassword,
+      fullName: account.fullName,
+      role: 'child-view',
+      childViewChildId: child.id,
+      isActive: true,
+    });
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      'Chưa có tài khoản xem',
+      `Tạo tài khoản child-view ${cleanEmail} cho ${child.name}`
     );
+    return structuredClone(account);
+  },
+
+  async revokeChildViewAccount(childId, accountId) {
+    if (!isMockModeActive()) {
+      return request(
+        `/children/${encodeURIComponent(childId)}/child-view/${encodeURIComponent(accountId)}`,
+        { method: 'DELETE' }
+      );
+    }
+    await delay(120);
+    const child = findChild(childId);
+    const current = mockChildViewAccounts.get(child.id) || [];
+    const target = current.find((a) => a.id === accountId);
+    if (!target) {
+      throw new ApiError('Không tìm thấy tài khoản xem của bé.', 404);
+    }
+    target.isActive = false;
+    const mockUser = mockUsers.get(target.email);
+    if (mockUser) mockUser.isActive = false;
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Tài khoản ${target.email}: Đang hoạt động`,
+      `Đã thu hồi tài khoản xem của ${child.name}`
+    );
+    return { revoked: true, account_id: accountId };
+  },
+
+  // -------------------------------------------------------------------------
+  // Wave 2B — F1 App Group Budgets
+  // -------------------------------------------------------------------------
+  async listAppGroups(childId, { includeArchived = false } = {}) {
+    if (!isMockModeActive()) {
+      const qs = includeArchived ? '?include_archived=true' : '';
+      const res = await request(`/children/${encodeURIComponent(childId)}/app-groups${qs}`);
+      const list = Array.isArray(res?.groups) ? res.groups : [];
+      return { groups: list.map(normalizeAppGroup) };
+    }
+    await delay(80);
+    findChild(childId);
+    const list = (mockAppGroups.get(childId) || []).filter(
+      (g) => includeArchived || !g.isArchived
+    );
+    return { groups: structuredClone(list) };
+  },
+
+  async getAppGroupsUsage(childId) {
+    if (!isMockModeActive()) {
+      const res = await request(`/children/${encodeURIComponent(childId)}/app-groups/usage`);
+      return normalizeAppGroupUsage(res);
+    }
+    await delay(80);
+    const child = findChild(childId);
+    const activeGroups = (mockAppGroups.get(child.id) || []).filter((g) => !g.isArchived);
+    const appEvents = (mockStore.events || []).filter(
+      (ev) => ev.child_id === child.id && (ev.type === 'app_start' || ev.type === 'app_stop')
+    );
+
+    const groups = activeGroups.map((group) => {
+      const idSet = new Set(group.items.map((i) => i.appIdentifier.toLowerCase()));
+      const usedSec = appEvents.reduce((sum, ev) => {
+        return idSet.has(String(ev.subject || '').trim().toLowerCase())
+          ? sum + Number(ev.duration_sec || 0)
+          : sum;
+      }, 0);
+      const usedMin = Math.round((usedSec / 60) * 100) / 100;
+      if (group.dailyLimitMin == null) {
+        return {
+          groupId: group.id,
+          name: group.name,
+          dailyLimitMin: null,
+          usedMin,
+          remainingMin: null,
+          exceeded: false,
+        };
+      }
+      const remainingMin = Math.max(0, Math.round((group.dailyLimitMin - usedMin) * 100) / 100);
+      return {
+        groupId: group.id,
+        name: group.name,
+        dailyLimitMin: group.dailyLimitMin,
+        usedMin,
+        remainingMin,
+        exceeded: usedMin >= group.dailyLimitMin,
+      };
+    });
+
+    return {
+      childId: child.id,
+      date: new Date().toISOString().slice(0, 10),
+      groups,
+    };
+  },
+
+  async createAppGroup(childId, payload) {
+    const cleanName = String(payload?.name || '').trim();
+    if (!cleanName || cleanName.length > 80) {
+      throw new ApiError('Tên nhóm ngân sách phải có từ 1 đến 80 ký tự.', 422);
+    }
+    const rawLimit =
+      payload?.daily_limit_min !== undefined ? payload.daily_limit_min : payload?.dailyLimitMin;
+    const dailyLimitMin = rawLimit === null || rawLimit === '' || rawLimit === undefined
+      ? null
+      : Number(rawLimit);
+    if (
+      dailyLimitMin !== null &&
+      (!Number.isInteger(dailyLimitMin) || dailyLimitMin < 5 || dailyLimitMin > 720)
+    ) {
+      throw new ApiError('Hạn mức mỗi ngày của nhóm phải từ 5 đến 720 phút (hoặc không giới hạn).', 422);
+    }
+    const description =
+      payload?.description && String(payload.description).trim()
+        ? String(payload.description).trim()
+        : null;
+    const apiItems = toAppGroupItemsPayload(payload?.items || []);
+
+    if (!isMockModeActive()) {
+      const res = await request(`/children/${encodeURIComponent(childId)}/app-groups`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: cleanName,
+          description,
+          daily_limit_min: dailyLimitMin,
+          items: apiItems,
+        }),
+      });
+      return normalizeAppGroup(res);
+    }
+
+    await delay(140);
+    const child = findChild(childId);
+    const existing = mockAppGroups.get(child.id) || [];
+    if (existing.some((g) => g.name.toLowerCase() === cleanName.toLowerCase())) {
+      throw new ApiError(`Nhóm "${cleanName}" đã tồn tại cho ${child.name}.`, 409);
+    }
+    const seen = new Set();
+    for (const item of apiItems) {
+      if (seen.has(item.app_identifier)) {
+        throw new ApiError(`Ứng dụng "${item.app_identifier}" bị trùng trong nhóm.`, 409);
+      }
+      seen.add(item.app_identifier);
+      const conflict = existing.find(
+        (g) => !g.isArchived && g.items.some((i) => i.appIdentifier === item.app_identifier)
+      );
+      if (conflict) {
+        throw new ApiError(
+          `Ứng dụng "${item.app_identifier}" đã thuộc nhóm "${conflict.name}".`,
+          409
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    const created = {
+      id: `grp-${Date.now().toString(36)}`,
+      childId: child.id,
+      name: cleanName,
+      description,
+      dailyLimitMin,
+      isArchived: false,
+      items: apiItems.map((it, idx) => ({
+        id: `agi-${Date.now().toString(36)}-${idx}`,
+        appIdentifier: it.app_identifier,
+        displayName: it.display_name,
+      })),
+      createdAt: now,
+      updatedAt: now,
+    };
+    mockAppGroups.set(child.id, [created, ...existing]);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      'Chưa có nhóm',
+      `Tạo nhóm ngân sách "${created.name}" (${dailyLimitMin == null ? 'Không giới hạn' : `${dailyLimitMin}p/ngày`})`
+    );
+    return structuredClone(created);
+  },
+
+  async updateAppGroup(childId, groupId, payload = {}) {
+    const body = {};
+    if ('name' in payload && payload.name !== undefined) {
+      const cleanName = String(payload.name || '').trim();
+      if (!cleanName || cleanName.length > 80) {
+        throw new ApiError('Tên nhóm ngân sách phải có từ 1 đến 80 ký tự.', 422);
+      }
+      body.name = cleanName;
+    }
+    if ('description' in payload) {
+      body.description =
+        payload.description && String(payload.description).trim()
+          ? String(payload.description).trim()
+          : null;
+    }
+    if ('daily_limit_min' in payload || 'dailyLimitMin' in payload) {
+      const rawLimit =
+        'daily_limit_min' in payload ? payload.daily_limit_min : payload.dailyLimitMin;
+      if (rawLimit === null || rawLimit === '') {
+        body.daily_limit_min = null;
+      } else {
+        const num = Number(rawLimit);
+        if (!Number.isInteger(num) || num < 5 || num > 720) {
+          throw new ApiError('Hạn mức mỗi ngày phải từ 5 đến 720 phút (hoặc không giới hạn).', 422);
+        }
+        body.daily_limit_min = num;
+      }
+    }
+    if ('is_archived' in payload || 'isArchived' in payload) {
+      body.is_archived = Boolean(
+        'is_archived' in payload ? payload.is_archived : payload.isArchived
+      );
+    }
+    if ('items' in payload && payload.items !== undefined) {
+      body.items = toAppGroupItemsPayload(payload.items);
+    }
+
+    if (!isMockModeActive()) {
+      const res = await request(
+        `/children/${encodeURIComponent(childId)}/app-groups/${encodeURIComponent(groupId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }
+      );
+      return normalizeAppGroup(res);
+    }
+
+    await delay(140);
+    const child = findChild(childId);
+    const list = mockAppGroups.get(child.id) || [];
+    const target = list.find((g) => g.id === groupId);
+    if (!target) throw new ApiError('Không tìm thấy nhóm ngân sách.', 404);
+
+    if (body.name && body.name.toLowerCase() !== target.name.toLowerCase()) {
+      if (list.some((g) => g.id !== groupId && g.name.toLowerCase() === body.name.toLowerCase())) {
+        throw new ApiError(`Nhóm "${body.name}" đã tồn tại.`, 409);
+      }
+      target.name = body.name;
+    }
+    if ('description' in body) target.description = body.description;
+    if ('daily_limit_min' in body) target.dailyLimitMin = body.daily_limit_min;
+    if ('is_archived' in body) {
+      target.isArchived = body.is_archived;
+      if (target.isArchived) target.items = [];
+    }
+    if ('items' in body && !target.isArchived) {
+      const seen = new Set();
+      for (const item of body.items) {
+        if (seen.has(item.app_identifier)) {
+          throw new ApiError(`Ứng dụng "${item.app_identifier}" bị trùng trong nhóm.`, 409);
+        }
+        seen.add(item.app_identifier);
+        const conflict = list.find(
+          (g) =>
+            g.id !== groupId &&
+            !g.isArchived &&
+            g.items.some((i) => i.appIdentifier === item.app_identifier)
+        );
+        if (conflict) {
+          throw new ApiError(
+            `Ứng dụng "${item.app_identifier}" đã thuộc nhóm "${conflict.name}".`,
+            409
+          );
+        }
+      }
+      target.items = body.items.map((it, idx) => ({
+        id: `agi-${Date.now().toString(36)}-${idx}`,
+        appIdentifier: it.app_identifier,
+        displayName: it.display_name,
+      }));
+    }
+    target.updatedAt = new Date().toISOString();
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Nhóm ${target.name}`,
+      `Cập nhật ngân sách (${target.dailyLimitMin == null ? 'Không giới hạn' : `${target.dailyLimitMin}p/ngày`})`
+    );
+    return structuredClone(target);
+  },
+
+  async deleteAppGroup(childId, groupId, { archive = false } = {}) {
+    if (!isMockModeActive()) {
+      const qs = archive ? '?archive=true' : '';
+      return request(
+        `/children/${encodeURIComponent(childId)}/app-groups/${encodeURIComponent(groupId)}${qs}`,
+        { method: 'DELETE' }
+      );
+    }
+    await delay(120);
+    const child = findChild(childId);
+    const list = mockAppGroups.get(child.id) || [];
+    const idx = list.findIndex((g) => g.id === groupId);
+    if (idx === -1) throw new ApiError('Không tìm thấy nhóm ngân sách.', 404);
+    const target = list[idx];
+    if (archive) {
+      target.isArchived = true;
+      target.items = [];
+      target.updatedAt = new Date().toISOString();
+      pushAudit(`Phụ huynh (${mockStore.parentName})`, `Nhóm ${target.name}`, 'Lưu trữ nhóm ngân sách');
+      return { id: groupId, archived: true, deleted: false };
+    }
+    list.splice(idx, 1);
+    pushAudit(`Phụ huynh (${mockStore.parentName})`, `Nhóm ${target.name}`, 'Xóa nhóm ngân sách');
+    return { id: groupId, archived: false, deleted: true };
+  },
+
+  // -------------------------------------------------------------------------
+  // Wave 2B — F1 Reward Tasks
+  // -------------------------------------------------------------------------
+  async listRewardTasks(childId) {
+    if (!isMockModeActive()) {
+      const res = await request(`/children/${encodeURIComponent(childId)}/reward-tasks`);
+      const list = Array.isArray(res?.tasks) ? res.tasks : [];
+      return { tasks: list.map(normalizeRewardTask) };
+    }
+    await delay(80);
+    findChild(childId);
+    const list = mockRewardTasks.get(childId) || [];
+    return { tasks: structuredClone(list) };
+  },
+
+  async createRewardTask(childId, payload) {
+    const cleanTitle = String(payload?.title || '').trim();
+    const rewardMinutes = Number(
+      payload?.reward_minutes !== undefined ? payload.reward_minutes : payload?.rewardMinutes
+    );
+    const description =
+      payload?.description && String(payload.description).trim()
+        ? String(payload.description).trim()
+        : null;
+    const dueAt = payload?.due_at ?? payload?.dueAt ?? null;
+
+    if (!cleanTitle || cleanTitle.length > 120) {
+      throw new ApiError('Tên nhiệm vụ phải có từ 1 đến 120 ký tự.', 422);
+    }
+    if (!Number.isInteger(rewardMinutes) || rewardMinutes < 5 || rewardMinutes > 120) {
+      throw new ApiError('Số phút thưởng phải là số nguyên từ 5 đến 120 phút.', 422);
+    }
+
+    if (!isMockModeActive()) {
+      const body = { title: cleanTitle, reward_minutes: rewardMinutes };
+      if (description) body.description = description;
+      if (dueAt) body.due_at = dueAt;
+      const res = await request(`/children/${encodeURIComponent(childId)}/reward-tasks`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return normalizeRewardTask(res);
+    }
+
+    await delay(130);
+    const child = findChild(childId);
+    const now = new Date().toISOString();
+    const task = {
+      id: `task-${Date.now().toString(36)}`,
+      childId: child.id,
+      parentId: 'parent-1',
+      title: cleanTitle,
+      description,
+      rewardMinutes,
+      dueAt,
+      status: 'assigned',
+      childNote: null,
+      parentNote: null,
+      submittedAt: null,
+      resolvedAt: null,
+      creditedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const existing = mockRewardTasks.get(child.id) || [];
+    mockRewardTasks.set(child.id, [task, ...existing]);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      'Nhiệm vụ mới',
+      `Giao nhiệm vụ "${task.title}" (+${task.rewardMinutes} phút) cho ${child.name}`
+    );
+    return structuredClone(task);
+  },
+
+  async submitRewardTask(childId, taskId, childNote = '') {
+    const cleanNote = String(childNote || '').trim() || null;
+    if (!isMockModeActive()) {
+      const res = await request(
+        `/children/${encodeURIComponent(childId)}/reward-tasks/${encodeURIComponent(taskId)}/submit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ child_note: cleanNote }),
+        }
+      );
+      return normalizeRewardTask(res);
+    }
+
+    await delay(120);
+    const child = findChild(childId);
+    const list = mockRewardTasks.get(child.id) || [];
+    const task = list.find((t) => t.id === taskId);
+    if (!task) throw new ApiError('Không tìm thấy nhiệm vụ.', 404);
+    if (task.status !== 'assigned') {
+      throw new ApiError('Nhiệm vụ này đã được nộp hoặc xử lý rồi.', 409);
+    }
+    const now = new Date().toISOString();
+    task.status = 'submitted';
+    task.childNote = cleanNote;
+    task.submittedAt = now;
+    task.updatedAt = now;
+    pushAudit(
+      `Trẻ (${child.name})`,
+      `Nhiệm vụ "${task.title}": Đang làm`,
+      `Bé báo đã hoàn thành${cleanNote ? ` · "${cleanNote}"` : ''}`
+    );
+    return structuredClone(task);
+  },
+
+  async reviewRewardTask(childId, taskId, decision, parentNote = '') {
+    if (decision !== 'approve' && decision !== 'reject') {
+      throw new ApiError('Quyết định duyệt phải là "approve" hoặc "reject".', 422);
+    }
+    const cleanNote = String(parentNote || '').trim() || null;
+    if (!isMockModeActive()) {
+      const res = await request(
+        `/children/${encodeURIComponent(childId)}/reward-tasks/${encodeURIComponent(taskId)}/review`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ decision, parent_note: cleanNote }),
+        }
+      );
+      return normalizeRewardTask(res);
+    }
+
+    await delay(130);
+    const { child, device } = findChildAndDevice(childId);
+    const list = mockRewardTasks.get(child.id) || [];
+    const task = list.find((t) => t.id === taskId);
+    if (!task) throw new ApiError('Không tìm thấy nhiệm vụ.', 404);
+    if (task.status !== 'submitted' || task.creditedAt) {
+      throw new ApiError('Nhiệm vụ không ở trạng thái chờ duyệt hoặc đã được cộng thưởng.', 409);
+    }
+    const now = new Date().toISOString();
+    if (decision === 'reject') {
+      task.status = 'rejected';
+      task.parentNote = cleanNote;
+      task.resolvedAt = now;
+      task.updatedAt = now;
+      pushAudit(
+        `Phụ huynh (${mockStore.parentName})`,
+        `Nhiệm vụ "${task.title}": Chờ duyệt`,
+        `Từ chối nhiệm vụ${cleanNote ? ` · "${cleanNote}"` : ''}`
+      );
+      return structuredClone(task);
+    }
+
+    if ((child.bonusTodayMin || 0) + task.rewardMinutes > 180) {
+      throw new ApiError(
+        `Duyệt nhiệm vụ (+${task.rewardMinutes}p) sẽ vượt giới hạn thưởng tối đa 180 phút/ngày (hiện có ${child.bonusTodayMin}p).`,
+        422
+      );
+    }
+    task.status = 'approved';
+    task.parentNote = cleanNote;
+    task.resolvedAt = now;
+    task.creditedAt = now;
+    task.updatedAt = now;
+    child.bonusTodayMin = (child.bonusTodayMin || 0) + task.rewardMinutes;
+    child.dailyLimitMin = (child.dailyLimitMin || 0) + task.rewardMinutes;
+    pushEvent(child, device, 'override_granted', 'reward_task_bonus', task.rewardMinutes * 60);
+    pushAudit(
+      `Phụ huynh (${mockStore.parentName})`,
+      `Nhiệm vụ "${task.title}": Chờ duyệt`,
+      `Duyệt & thưởng +${task.rewardMinutes} phút cho ${child.name}`
+    );
+    return structuredClone(task);
+  },
+
+  // -------------------------------------------------------------------------
+  // Wave 2B — F5 TOTP 2FA
+  // -------------------------------------------------------------------------
+  async getTotpStatus() {
+    if (!isMockModeActive()) {
+      const res = await request('/auth/2fa/status');
+      return {
+        enabled: Boolean(res?.enabled),
+        recoveryCodesRemaining: Number(res?.recovery_codes_remaining ?? 0),
+      };
+    }
+    await delay(60);
+    return {
+      enabled: Boolean(mockTotpState.enabled),
+      recoveryCodesRemaining: mockTotpState.enabled ? mockTotpState.recoveryCodes.length : 0,
+    };
+  },
+
+  async enrollTotp() {
+    if (!isMockModeActive()) {
+      const res = await request('/auth/2fa/enroll', { method: 'POST' });
+      return {
+        secret: res.secret,
+        otpauthUri: res.otpauth_uri,
+      };
+    }
+    await delay(120);
+    if (mockTotpState.enabled) {
+      throw new ApiError('Bảo mật 2 lớp (2FA) đang được bật sẵn.', 409);
+    }
+    const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+    mockTotpState.secret = secret;
+    const email = readMockSession()?.email || DEMO_CREDENTIALS.email;
+    const otpauthUri = `otpauth://totp/OpenGuard%20Kids:${encodeURIComponent(email)}?secret=${secret}&issuer=OpenGuard+Kids&algorithm=SHA1&digits=6&period=30`;
+    return { secret, otpauthUri };
+  },
+
+  async verifyTotpEnrollment(code) {
+    const cleanCode = String(code || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new ApiError('Vui lòng nhập đúng mã xác thực 6 chữ số.', 422);
+    }
+    if (!isMockModeActive()) {
+      const res = await request('/auth/2fa/verify', {
+        method: 'POST',
+        body: JSON.stringify({ code: cleanCode }),
+      });
+      return {
+        enabled: Boolean(res?.enabled),
+        recoveryCodes: Array.isArray(res?.recovery_codes) ? res.recovery_codes : [],
+      };
+    }
+    await delay(120);
+    if (mockTotpState.enabled) {
+      throw new ApiError('Bảo mật 2 lớp (2FA) đã được kích hoạt.', 409);
+    }
+    if (!mockTotpState.secret) {
+      throw new ApiError('Chưa khởi tạo mã thiết lập 2FA.', 422);
+    }
+    const recoveryCodes = generateMockRecoveryCodes(8);
+    mockTotpState.enabled = true;
+    mockTotpState.recoveryCodes = [...recoveryCodes];
+    pushAudit(`Phụ huynh (${mockStore.parentName})`, '2FA: Tắt', '2FA: Đã kích hoạt (TOTP RFC 6238)');
+    return { enabled: true, recoveryCodes };
+  },
+
+  async disableTotp({ password, code }) {
+    const cleanCode = String(code || '').trim();
+    if (!password || !cleanCode) {
+      throw new ApiError('Vui lòng nhập mật khẩu hiện tại và mã TOTP hoặc mã dự phòng.', 422);
+    }
+    if (!isMockModeActive()) {
+      const res = await request('/auth/2fa/disable', {
+        method: 'POST',
+        body: JSON.stringify({ password, code: cleanCode }),
+      });
+      return { enabled: Boolean(res?.enabled) };
+    }
+    await delay(120);
+    if (!mockTotpState.enabled) {
+      throw new ApiError('Bảo mật 2 lớp (2FA) hiện chưa được bật.', 409);
+    }
+    const session = readMockSession();
+    const record = mockUsers.get((session?.email || DEMO_CREDENTIALS.email).toLowerCase());
+    if (record && record.password !== password) {
+      throw new ApiError('Mật khẩu hiện tại không đúng.', 401);
+    }
+    const upper = cleanCode.toUpperCase();
+    if (!/^\d{6}$/.test(cleanCode) && !mockTotpState.recoveryCodes.includes(upper)) {
+      throw new ApiError('Mã TOTP hoặc mã dự phòng không hợp lệ.', 401);
+    }
+    mockTotpState.enabled = false;
+    mockTotpState.secret = null;
+    mockTotpState.recoveryCodes = [];
+    pushAudit(`Phụ huynh (${mockStore.parentName})`, '2FA: Đang bật', '2FA: Đã tắt');
+    return { enabled: false };
   },
 
   async exportReportPdf(childId, childSnapshot = null) {

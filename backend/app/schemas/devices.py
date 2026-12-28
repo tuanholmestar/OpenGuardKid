@@ -1,8 +1,10 @@
 """API schemas for device management."""
 
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional
+from typing import Literal, Optional
 from datetime import datetime
+
+CommandType = Literal["lock", "unlock", "bonus_15m", "pause_2h", "wipe_cache"]
 
 
 class DeviceCreateRequest(BaseModel):
@@ -42,6 +44,7 @@ class DeviceResponse(BaseModel):
     last_seen_at: Optional[str]
     applied_policy_version: int
     pending_data_wipe_at: Optional[str]
+    data_wipe_completed_at: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -79,7 +82,7 @@ class DeviceCommandRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     child_id: str
-    command: str = Field(..., pattern="^(lock|unlock|bonus_15m|pause_2h)$")
+    command: CommandType
     message: Optional[str] = Field(default=None, max_length=255)
 
 

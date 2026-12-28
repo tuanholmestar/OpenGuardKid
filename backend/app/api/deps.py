@@ -7,8 +7,8 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.models import Child, Device, Parent
+from backend.app.api.auth import get_current_parent
 from backend.app.services.auth import (
-    get_current_parent,
     get_session_token_from_cookie,
     validate_csrf_token,
     cleanup_expired_sessions,

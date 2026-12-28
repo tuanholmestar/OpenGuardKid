@@ -13,11 +13,13 @@ from backend.app.models.types import UTCDateTime, utc_now
 
 if TYPE_CHECKING:
     from backend.app.models.access_request import AccessRequest
+    from backend.app.models.app_group import AppGroup
     from backend.app.models.device import Device
     from backend.app.models.event import Event
     from backend.app.models.pairing_code import PairingCode
     from backend.app.models.parent import Parent
     from backend.app.models.policy import Policy
+    from backend.app.models.reward_task import RewardTask
 
 
 class Child(Base):
@@ -58,4 +60,10 @@ class Child(Base):
     pairing_codes: Mapped[list[PairingCode]] = relationship("PairingCode", back_populates="child", cascade="all, delete-orphan")
     access_requests: Mapped[list[AccessRequest]] = relationship(
         "AccessRequest", back_populates="child", cascade="all, delete-orphan"
+    )
+    app_groups: Mapped[list[AppGroup]] = relationship(
+        "AppGroup", back_populates="child", cascade="all, delete-orphan"
+    )
+    reward_tasks: Mapped[list[RewardTask]] = relationship(
+        "RewardTask", back_populates="child", cascade="all, delete-orphan"
     )

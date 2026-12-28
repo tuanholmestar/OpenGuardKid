@@ -591,6 +591,7 @@ class TestModelImportsAndMetadata:
             "parents", "children", "devices", "policies",
             "events", "audit_logs", "pairing_codes", "access_requests",
             "sessions", "commands", "login_rate_limits",
+            "app_groups", "app_group_items", "reward_tasks",
         }
         assert tables == expected
 

@@ -1,143 +1,81 @@
-# Privacy — OpenGuard Kids Dashboard (TV3 part)
+# Privacy & Data Inventory — OpenGuard Kids
 
-**Project:** OpenGuard Kids  
-**Owner:** TV3 (Dashboard + QA)  
-**Scope:** Dashboard (`/dashboard`) data handling, display, and privacy controls  
-**Status:** Draft (independent development phase 18–20/12)  
-**Date:** 2026-12-20  
+**Scope:** Full system — Backend (`backend/`), Windows Agent (`agent/`), and Parent/Child Dashboard (`dashboard/`).  
+**Last Verified Against Source Code:** `develop` branch (models under `backend/app/models/`, agent storage under `agent/storage/`, and dashboard under `dashboard/src/`).
 
 ---
 
-## 1. Purpose
+## 1. Core Privacy Principles (NT1–NT6)
 
-OpenGuard Kids helps parents manage how long and in what way their children use a Windows computer. The dashboard is the parent-facing web application. This document describes what personal data the dashboard touches, how it is minimized, and what controls parents and children have.
-
-This is the **TV3 part** of the project privacy documentation. It complements `docs/THREATMODEL.md` (auth/session threats) and `docs/API_CONTRACT.md` (backend event schema). It does **not** cover the Windows Agent (`/agent`) or the backend (`/backend`) — those are documented by TV1 and TV2 respectively.
-
----
-
-## 2. Data minimization (NT2 principle)
-
-Per the project's NT2 principle ("Tối thiểu dữ liệu cá nhân"), the dashboard collects and displays only the minimum data needed for parental supervision:
-
-| Data item | Collected? | Stored by dashboard? | Notes |
-|-----------|------------|----------------------|-------|
-| Parent name, email | Yes (register) | Session only | Password never stored by dashboard; hashed by backend |
-| Child name, age | Yes | Mock state / backend | Displayed in child list and policy banner |
-| Device name, last seen | Yes | Mock state / backend | Used for device status |
-| App name (e.g. `Scratch.exe`) | Yes | Events only | Process name only — no window title, no content |
-| Second-level domain (e.g. `vio.edu.vn`) | Yes | Events only | Domain only — **no full URL**, no query string |
-| Duration (seconds) | Yes | Events only | Session length for an app/domain visit |
-| Timestamp (UTC) | Yes | Events only | When the event occurred |
-| Block/allow decisions | Yes | Policy + events | Which rule caused a block |
-| Quota used vs limit | Yes | Dashboard state | Minutes used today vs daily/weekend limit |
-| Full URL | **No** | — | Never collected or stored |
-| Keystrokes | **No** | — | Never collected |
-| Screenshots | **No** | — | Never collected |
-| Message/email/document content | **No** | — | Never collected |
-| Message/email/document titles | **No** | — | Never collected |
-
-The `subject` field in events holds only an app name or a second-level domain, consistent with `docs/API_CONTRACT.md` section 4.1.
+1. **NT1 — Transparent operation (no stealth mode):** The child is always informed via the visible System Tray icon and Guardy Companion window. The Agent fails closed (`_start_tray_or_stop`) if the mandatory tray indicator cannot be displayed.
+2. **NT2 — Strict data minimization:** OpenGuard Kids collects only bare process names, bare second-level/host domains (never full URLs, query strings, paths, or fragments), timestamps, and durations.
+3. **NT3 — Child voice:** Children can request extra time or report misclassified/blocked sites directly from the Agent or Child View and receive explicit parent replies.
+4. **NT4 — Explainable enforcement:** Every block, quota limit, schedule restriction, or pause explains the exact reason transparently rather than simulating network/OS errors.
+5. **NT5 — Bidirectional visibility:** Scoped `child-view` accounts can read their own usage summaries and policy/command audit trail (with sensitive fields like parent IP addresses and hashes redacted).
+6. **NT6 — Unblockable educational & child-safety allowlist:** Educational (`*.edu.vn`, `*.gov.vn`) and child protection/emergency services (`tongdai111.vn`, `sosvietnam.org`, 111/113/114/115) are hard-allowlisted and cannot be blocked.
 
 ---
 
-## 3. Consent (Nghị định 13/2023)
+## 2. Complete Data Field Inventory (Actual Implemented Fields)
 
-- Registration requires explicit consent (`consent_accepted`) before an account is created.
-- `consent_accepted_at` is recorded at registration (backend).
-- The child view explains to the child, in age-appropriate language, that usage is being tracked and why (NT1: "Trẻ biết mình đang được hỗ trợ").
-- The child always has a voice (NT3): the child view includes a button to request extra time or report a wrong block (`unlock_request`), and every request receives a parent response.
+Every data field actually stored by the Backend SQLite database (`backend/app/models/*`) and the Windows Agent local cache (`agent/storage/*`):
 
----
-
-## 4. Transparency (NT4 principle)
-
-Every blocking action in the dashboard must be explainable (NT4: "Mọi hành động phải giải thích được"):
-
-- When an app or domain is blocked, the screen states the reason and who set the rule (parent).
-- The `ActivePolicyBanner` shows the active policy, allowed time slots, blocked apps/categories, custom blocked/allowed domains, and the policy HMAC preview (`...chưa ký` if unsigned).
-- Audit history lists who did what, when, and from which IP (immutable; no DELETE/PATCH endpoints).
-
----
-
-## 5. Protected domains (NT6)
-
-The following domains are protected and **cannot be blocked** by a parent through the dashboard:
-
-- `.edu.vn` (Vietnamese education domains)
-- `tongdai111.vn` (emergency hotline)
-
-Attempting to block a protected domain returns `403` (mock and contract). This ensures children can always reach educational resources and emergency services.
-
----
-
-## 6. Session & authentication privacy
-
-- Session cookie: `ogk_session` (HttpOnly, Secure, SameSite=Lax, 12h expiry).
-- CSRF: `ogk_csrf` cookie (NOT HttpOnly, readable by frontend) + `X-CSRF-Token` header on all mutating requests (POST/PUT/PATCH/DELETE), including login/register.
-- Origin validation: `Origin`/`Referer` checked against `ALLOWED_ORIGINS`.
-- Failed login rate limit: 5 failures → 15-minute account lock (F5). Generic error message ("Invalid credentials") prevents email enumeration.
-- The dashboard never logs cookies, session IDs, or passwords.
-
----
-
-## 7. Events & reports privacy
-
-Reports display aggregated, de-identified usage:
-
-- Daily/weekly charts of usage duration (minutes).
-- Top 10 apps and top 10 domains by duration.
-- Blocked count (blocked_app / blocked_domain events).
-- Child requests (extra-time / unlock requests) with parent response status.
-
-No full URLs, no content, no message/email/document titles appear in any report or chart.
+| Data field | Purpose | Retention | Who can view |
+|---|---|---|---|
+| `parents.id` | Internal account identifier | Until account deletion | Owning Parent (self); Admin (count only) |
+| `parents.email` | Authentication, login identity, password recovery | Until account deletion | Owning Parent (self) |
+| `parents.password_hash` | Argon2id password verification (never plaintext) | Until account deletion / password change | System only (never returned in API) |
+| `parents.full_name` | Friendly greeting and actor label in audit trail | Until account deletion | Owning Parent; scoped `child-view` (actor name) |
+| `parents.role` | RBAC enforcement (`parent`, `child-view`, `admin`) | Until account deletion | Owning Parent (self); Server RBAC |
+| `parents.child_view_child_id` | Binds a read-only `child-view` account strictly to one owned child | Until revoked or child deleted | Owning Parent; Server RBAC |
+| `parents.is_active` | Immediate access revocation for disabled/revoked accounts | Until account deletion | Owning Parent (for child-view); Server RBAC |
+| `parents.consent_accepted_at` | Records explicit guardian consent (Nghị định 13/2023) | Until account deletion | Owning Parent; Audit compliance |
+| `parents.totp_secret_encrypted` | AES-GCM encrypted 2FA TOTP secret (when 2FA enabled) | Until 2FA disabled or account deleted | System only (never returned after enrollment) |
+| `parents.totp_recovery_codes_hash_json` | Hashed single-use 2FA recovery codes (when 2FA enabled) | Until used, 2FA disabled, or account deleted | System only (shown once at enrollment) |
+| `parents.failed_login_attempts`, `locked_until` | Brute-force account lockout protection (5 failures -> 15 min) | Reset on successful login / expiry | System only |
+| `sessions.id`, `parent_id`, `csrf_token`, `expires_at`, `ip_address` | Authenticated parent/`child-view` session state (12h TTL) and CSRF protection | 12 hours or until logout / revocation | System only (`ogk_session` HttpOnly cookie) |
+| `login_rate_limits.ip_hash`, `attempts`, `window_start` | IP-based login abuse rate limiting (HMAC-hashed IP, no plaintext IP) | Sliding 15-minute window | System only |
+| `children.id`, `parent_id` | Links child profile to owning parent | Until child deleted | Owning Parent; scoped `child-view` (own `child_id`) |
+| `children.name_encrypted`, `age_encrypted` *(legacy nullable `name`, `age`)* | Display child profile name and age (1–18); encrypted at rest with AES-GCM | Until child deleted | Owning Parent; scoped `child-view` (own profile only) |
+| `children.bonus_today_min`, `bonus_date` | Tracks daily parent-approved bonus / reward minutes | Resets daily; deleted when child deleted | Owning Parent; scoped `child-view`; assigned Child Agent |
+| `devices.id`, `child_id`, `name` | Identifies a paired Windows PC belonging to a child | Until device revoked or child deleted | Owning Parent; scoped `child-view` (name/status); assigned Agent |
+| `devices.os_version`, `agent_version` | Compatibility diagnostics & support | Until device revoked or child deleted | Owning Parent |
+| `devices.ip_address` | Last reported network address for local LAN/VM troubleshooting | Overwritten on heartbeat; deleted on revoke/child deletion | Owning Parent only (**hidden from `child-view`**) |
+| `devices.device_token_hash`, `access_token_expires_at` | SHA-256 hash of short-lived Agent Bearer access token | Rotated every 15 min; deleted on revoke/child deletion | System only |
+| `devices.refresh_token_hash`, `refresh_token_previous_hash`, `refresh_token_expires_at`, `refresh_token_used_at`, `refresh_token_reused_at` | Refresh-token rotation and replay-attack detection (auto-revokes device on reuse) | Rotated on refresh; deleted on revoke/child deletion | System only |
+| `devices.is_active`, `is_locked`, `lock_message`, `paused_until` | Real-time lock/pause enforcement state and parent message to child | Updated on command / auto-expires on `paused_until`; deleted on child deletion | Owning Parent; scoped `child-view`; assigned Child Agent |
+| `devices.last_seen_at`, `applied_policy_version`, `pending_data_wipe_at` | Online/offline status, policy sync verification, and offline cache-wipe reconciliation | Until device revoked or child deleted | Owning Parent; assigned Child Agent |
+| `pairing_codes.code_hash`, `child_id`, `parent_id`, `device_name`, `expires_at`, `attempts`, `used_at` | One-time 8-character HMAC-hashed enrollment code (10 min TTL, max 5 tries) | 10 minutes TTL; deleted on child deletion | System only (plaintext code displayed once at generation) |
+| `policies.*` (`name`, `version`, `weekday_limit_min`, `weekend_limit_min`, `group_limits_json`, `schedule_matrix_json`, `app_rules_json`, `blocked_web_categories_json`, `blocked_domains_json`, `allowed_domains_json`, `safe_search_enabled`, `hmac_signature`) | Versioned, Ed25519-signed parental rules enforced by Agent | Until child deleted | Owning Parent; scoped `child-view` (read-only); assigned Child Agent |
+| `app_groups.*`, `app_group_items.*` | Per-child custom application groups (process name/SHA-256) and independent daily budgets | Until group archived/deleted or child deleted | Owning Parent; scoped `child-view` (read-only); assigned Child Agent |
+| `reward_tasks.*` (`title`, `description`, `reward_minutes`, `status`, `child_note`, `parent_note`, `due_at`, `credited_at`) | Parent-assigned tasks and idempotent reward-time approvals | Until child deleted | Owning Parent; scoped `child-view` (own tasks); assigned Child Agent |
+| `events.ts`, `device_id`, `child_id`, `type`, `duration_sec`, `policy_id`, `idempotency_key` | Minimal usage & enforcement telemetry (`app_start`, `app_stop`, `domain_query`, `blocked_app`, `blocked_domain`, `quota_warning`, `locked`, `unlock_request`, `override_granted`) | **Automatically purged after 90 days** (background scheduler) or immediately via child data deletion | Owning Parent; scoped `child-view` (aggregated/own child only) |
+| `events.subject_encrypted`, `events.subject_blind_index` *(legacy nullable `subject`)* | Bare app executable name (e.g. `chrome.exe`) or bare domain (e.g. `vio.edu.vn`) — **never full URLs**, encrypted with AES-GCM + HMAC blind index for aggregation | **Automatically purged after 90 days** or immediately via child data deletion | Owning Parent; scoped `child-view` (own child only; plaintext never stored on new writes) |
+| `commands.id`, `device_id`, `command`, `payload_json`, `status`, `expires_at`, `acked_at` | Urgent remote actions (`lock`, `unlock`, `pause_2h`, `bonus_15m`, `wipe_cache`) with idempotent ACK | Until device/child deleted | Owning Parent; assigned Child Agent |
+| `access_requests.id`, `child_id`, `device_id`, `request_type`, `requested_value`, `reason`, `status`, `parent_reply`, `handled_by` | Child-initiated extra-time or unblock appeals and parent responses (NT3) | Until child deleted | Owning Parent; scoped `child-view` (own requests); assigned Child Agent |
+| `audit_logs.id`, `parent_id`, `child_id`, `actor`, `action`, `target_type`, `target_id`, `old_value_encrypted`, `new_value_encrypted`, `ip_address`, `created_at` | Immutable accountability trail of policy, auth, command, RBAC, and erasure actions (NT5); `old_value`/`new_value` encrypted with AES-GCM | Immutable audit record retained for accountability (soft `child_id` reference; no child PII after erasure) | Owning Parent (own logs); scoped `child-view` (own `child_id` only, **`ip_address` and secrets redacted**) |
+| Agent local SQLite (`openguard-agent.sqlite3`: `events` outbox, `cached_policy`, `agent_state`) | Offline screen-time enforcement, event buffering, anti-rollback monotonic clock anchor, persisted `paused_until`, and wipe idempotency | Cleared on sync / **wiped immediately** on `wipe_cache` command | Local `SYSTEM`/Administrators only (protected by `harden-acl.ps1`) |
+| Agent Windows DPAPI credential blobs (`device_token`, `refresh_token`) | Protects device authentication tokens using Windows DPAPI (`CryptProtectData`) | Overwritten on 15-min rotation; deleted on unpair/revoke | Local Windows DPAPI scope (`SYSTEM`/Administrators) |
+| Agent `dns_backup.json` | Stores pre-Agent Windows DNS adapter settings for crash/uninstall rollback (`restore-dns.ps1`) | Deleted automatically when original DNS is restored | Local `SYSTEM`/Administrators (`harden-acl.ps1`) |
 
 ---
 
-## 8. Retention & right to erasure
+## 3. Data Explicitly NEVER Collected
 
-- Events are retained for 90 days, then automatically deleted (retention job on the backend).
-- The dashboard provides a "Delete child data" action that removes a child and their associated devices, events, policies, pairing codes, and access requests.
-- Audit logs are immutable; a soft reference to the child is preserved on deletion so the audit trail remains meaningful.
-- Deletion can be requested on both the server and the agent (offline reconciliation on next sync).
-
----
-
-## 9. Roles & access control
-
-- Role `parent`: full dashboard access (own children/devices only).
-- Child view: read-only usage + request submission; no policy changes.
-- Ownership checks: every parent → child → device access is validated server-side; foreign resources return 404 (no enumeration).
-- A parent cannot access another parent's children or devices.
+OpenGuard Kids does **not** collect, store, or transmit:
+- Full URLs, URL paths, query parameters, or fragments (actively rejected by `Event.validate_subject_privacy` regex and DNS proxy bare-domain extraction).
+- Keystrokes, clipboard contents, passwords, or form inputs.
+- Screenshots, screen recordings, webcam video, or microphone audio.
+- Browser window titles, document filenames, chat messages, or email contents.
+- Stealth/hidden background telemetry without a visible Tray/Companion indicator.
 
 ---
 
-## 10. What the dashboard does NOT do
+## 4. Encryption, Retention & Right to Erasure
 
-- No hidden tracking or background data collection beyond usage telemetry the parent has consented to.
-- No rootkit, no hidden process/service, no stealth monitoring.
-- No expansion of privilege or disabling of OS protections.
-- No collection of data outside the stated purpose (parental supervision of computer usage).
-
----
-
-## 11. Related documents
-
-| Document | Covers |
-|----------|--------|
-| `docs/API_CONTRACT.md` | Event schema (7 fields), valid event types, auth format, error format |
-| `docs/THREATMODEL.md` | Authentication & session threats, mitigations, residual risks |
-| `docs/ARCHITECTURE.md` | System architecture, data flows, security controls |
-| `README_DASHBOARD.md` | Dashboard setup, mock vs real API, test checklist |
-| `README_BACKEND.md` | Backend setup, auth, security notes |
-
----
-
-## 12. Questions / contract gaps
-
-TV3 has raised the following to TV2 (contract owner) — no dashboard changes made:
-
-- `custom_domains` is not a field on `Policy` in `API_CONTRACT.md` v0.6; the mock supports it but real mode throws 501.
-- Child access-request real-mode endpoints return 501; mock implements them.
-
-These are proposals for TV2; TV3 continues to use the current contract in mock mode.
+- **At-rest encryption (F5):** `children.name/age`, `audit_logs.old_value/new_value`, `events.subject`, and `parents.totp_secret_encrypted` use authenticated **AES-256-GCM** with random nonces driven by `OGK_AES_GCM_KEY` (fail-closed — no plaintext fallback when key is missing or invalid).
+- **Automatic 90-day retention (F3):** The backend `RetentionScheduler` runs periodically in the FastAPI lifespan (with overlap locking and restart catch-up) to delete `Event` records older than 90 days UTC without touching newer data.
+- **Right to erasure & Agent cache wipe (F3):**
+  - `DELETE /reports/children/{child_id}/data` deletes all stored activity events for that child and queues an explicit `wipe_cache` command (plus `pending_data_wipe_at`) so the Windows Agent wipes its local SQLite event cache and cannot re-sync deleted data.
+  - `DELETE /children/{child_id}` atomically cascades the child profile, devices (invalidating all device access/refresh tokens), policies, events, pairing codes, access requests, app groups, reward tasks, and revokes all linked `child-view` accounts and sessions, recording a minimal immutable audit entry.
+- **Minimization review recommendation:** `devices.ip_address` is stored only for local LAN/VM diagnostics and is never shown to `child-view`; deployments that do not need LAN diagnostics may safely omit or hash it in future revisions.

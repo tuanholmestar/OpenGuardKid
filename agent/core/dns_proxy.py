@@ -585,6 +585,250 @@ def _parse_netsh_dns_output_detail(
     return True, non_loopback, loopback_only
 
 
+def _parse_netsh_dns_raw_servers(
+    output: str,
+    *,
+    family: int = 4,
+) -> Tuple[bool, List[str]]:
+    """Parse `netsh interface ipv4/ipv6 show dnsservers` preserving raw servers (including 127.0.0.1)."""
+    is_dhcp: Optional[bool] = None
+    servers: List[str] = []
+    collecting_servers = False
+
+    for raw_line in (output or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        lower = line.lower()
+
+        if "dhcp" in lower and ("dns" in lower or "configured" in lower or ":" in line):
+            is_dhcp = True
+            collecting_servers = True
+            if ":" in line:
+                _, after = line.split(":", 1)
+                ip_val = _parse_ip_for_family(after.strip(), family)
+                if ip_val:
+                    servers.append(ip_val)
+            continue
+
+        if ("statically configured" in lower or "static" in lower) and ":" in line:
+            is_dhcp = False
+            collecting_servers = True
+            _, after = line.split(":", 1)
+            ip_val = _parse_ip_for_family(after.strip(), family)
+            if ip_val:
+                servers.append(ip_val)
+            continue
+
+        if is_dhcp is None and ":" in line:
+            _, after = line.split(":", 1)
+            ip_val = _parse_ip_for_family(after.strip(), family)
+            if ip_val:
+                is_dhcp = False
+                collecting_servers = True
+                servers.append(ip_val)
+                continue
+
+        if collecting_servers:
+            if ":" in line and _parse_ip_for_family(line, family) is None:
+                collecting_servers = False
+                continue
+            ip_val = _parse_ip_for_family(line, family)
+            if ip_val:
+                servers.append(ip_val)
+
+    return (True if is_dhcp is None else is_dhcp), servers
+
+
+def is_process_elevated() -> bool:
+    """Return True if the current process runs with Administrator / root privileges."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    geteuid = getattr(os, "geteuid", None)
+    if callable(geteuid):
+        try:
+            return int(geteuid()) == 0
+        except Exception:
+            return False
+    return False
+
+
+def check_adapter_dns_status(
+    interface_name: str,
+    expected_dns: str = "127.0.0.1",
+    *,
+    runner: Optional[Callable[[List[str]], Any]] = None,
+) -> Dict[str, Any]:
+    """Read-only check whether a Windows network adapter still points to `expected_dns`.
+
+    Never mutates adapter settings or disrupts connectivity.
+    """
+    iface = (interface_name or "").strip()
+    expected_norm = _normalize_host(expected_dns) or "127.0.0.1"
+    elevated = is_process_elevated()
+
+    if not iface:
+        return {
+            "interface_name": iface,
+            "expected_dns": expected_norm,
+            "configured_dns": [],
+            "is_dhcp": False,
+            "matches_expected": False,
+            "tampered": False,
+            "check_ok": False,
+            "is_elevated": elevated,
+            "error": "Missing interface name",
+        }
+
+    cmd = ["netsh", "interface", "ipv4", "show", "dnsservers", f"name={iface}"]
+    try:
+        if runner is not None:
+            result = runner(cmd)
+        elif os.name == "nt":
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        else:
+            return {
+                "interface_name": iface,
+                "expected_dns": expected_norm,
+                "configured_dns": [],
+                "is_dhcp": False,
+                "matches_expected": False,
+                "tampered": False,
+                "check_ok": False,
+                "is_elevated": elevated,
+                "error": "Adapter DNS inspection requires Windows netsh",
+            }
+    except OSError as error:
+        logger.warning("Failed to inspect adapter DNS (%s): %s", iface, error)
+        return {
+            "interface_name": iface,
+            "expected_dns": expected_norm,
+            "configured_dns": [],
+            "is_dhcp": False,
+            "matches_expected": False,
+            "tampered": False,
+            "check_ok": False,
+            "is_elevated": elevated,
+            "error": str(error),
+        }
+
+    if getattr(result, "returncode", 1) != 0:
+        stderr = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+        return {
+            "interface_name": iface,
+            "expected_dns": expected_norm,
+            "configured_dns": [],
+            "is_dhcp": False,
+            "matches_expected": False,
+            "tampered": False,
+            "check_ok": False,
+            "is_elevated": elevated,
+            "error": stderr or "netsh returned non-zero status",
+        }
+
+    stdout = getattr(result, "stdout", "") or ""
+    is_dhcp, raw_servers = _parse_netsh_dns_raw_servers(stdout, family=4)
+    normalized_servers = [_normalize_host(s) for s in raw_servers if _normalize_host(s)]
+    matches_expected = (
+        not is_dhcp
+        and bool(normalized_servers)
+        and all(server == expected_norm for server in normalized_servers)
+    )
+    return {
+        "interface_name": iface,
+        "expected_dns": expected_norm,
+        "configured_dns": raw_servers,
+        "is_dhcp": is_dhcp,
+        "matches_expected": matches_expected,
+        "tampered": not matches_expected,
+        "check_ok": True,
+        "is_elevated": elevated,
+        "error": None,
+    }
+
+
+BROWSER_DOH_HARDENING_SCRIPT = "agent/scripts/vm-dns-hardening.ps1"
+
+_BROWSER_DOH_POLICY_SPECS: Dict[str, Dict[str, Any]] = {
+    "chrome": {
+        "subkey": r"SOFTWARE\Policies\Google\Chrome",
+        "registry_path": r"HKLM\SOFTWARE\Policies\Google\Chrome",
+        "value_name": "DnsOverHttpsMode",
+        "expected_value": "off",
+    },
+    "edge": {
+        "subkey": r"SOFTWARE\Policies\Microsoft\Edge",
+        "registry_path": r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
+        "value_name": "DnsOverHttpsMode",
+        "expected_value": "off",
+    },
+    "firefox": {
+        "subkey": r"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "registry_path": r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "value_name": "Enabled",
+        "expected_value": 0,
+    },
+}
+
+
+def _default_hklm_reg_reader(subkey: str, value_name: str) -> Any:
+    """Strictly read-only HKLM registry lookup using winreg.KEY_READ."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey, 0, winreg.KEY_READ) as key:
+            value, _reg_type = winreg.QueryValueEx(key, value_name)
+            return value
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def inspect_browser_doh_policies(
+    reg_reader: Optional[Callable[[str, str], Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Read-only inspection of Chrome, Edge, and Firefox enterprise DoH policies.
+
+    Never writes to the Windows Registry. Returns structured status per browser
+    indicating whether DoH is disabled via official HKLM policy keys.
+    """
+    reader = reg_reader or _default_hklm_reg_reader
+    results: Dict[str, Dict[str, Any]] = {}
+
+    for browser, spec in _BROWSER_DOH_POLICY_SPECS.items():
+        try:
+            raw_value = reader(spec["subkey"], spec["value_name"])
+        except (FileNotFoundError, KeyError, OSError):
+            raw_value = None
+
+        expected = spec["expected_value"]
+        if isinstance(expected, str):
+            configured = isinstance(raw_value, str) and raw_value.strip().lower() == expected
+        else:
+            configured = isinstance(raw_value, int) and raw_value == expected
+
+        results[browser] = {
+            "configured": configured,
+            "raw_value": raw_value,
+            "registry_path": spec["registry_path"],
+            "value_name": spec["value_name"],
+            "expected_value": expected,
+            "recommended_script": BROWSER_DOH_HARDENING_SCRIPT,
+            "requires_admin_to_configure": True,
+        }
+
+    return results
+
+
 def parse_netsh_dns_output(output: str, *, family: int = 4) -> Tuple[bool, List[str]]:
     """Parse `netsh interface ipv4/ipv6 show dnsservers` output into `(is_dhcp, servers)`.
 

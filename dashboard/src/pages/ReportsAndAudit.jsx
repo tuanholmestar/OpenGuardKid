@@ -105,7 +105,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
     setExportingType(kind);
     try {
       if (kind === 'csv') {
-        await apiClient.exportReportCsv(activeChild.id, activeChild);
+        await apiClient.downloadReportCsv(activeChild, 7);
       } else {
         await apiClient.exportReportPdf(activeChild.id, activeChild);
       }

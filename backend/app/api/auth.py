@@ -12,14 +12,23 @@ from backend.app.core.config import (
     SESSION_COOKIE_SAMESITE,
     SESSION_COOKIE_SECURE,
 )
+from backend.app.core.crypto import decrypt_sensitive, encrypt_sensitive
 from backend.app.core.database import get_db
+from backend.app.schemas.audit_log import AuditAction
 from backend.app.schemas.auth import (
     AuthLoginRequest,
     AuthLogoutRequest,
     AuthRegisterRequest,
     AuthMeResponse,
     AuthResponse,
+    TotpDisableRequest,
+    TotpDisableResponse,
+    TotpEnrollResponse,
+    TotpStatusResponse,
+    TotpVerifyRequest,
+    TotpVerifyResponse,
 )
+from backend.app.services.audit_log import create_audit_log
 from backend.app.services.auth import (
     AuthService,
     get_session_token_from_cookie,
@@ -27,6 +36,16 @@ from backend.app.services.auth import (
     validate_csrf_token,
     cleanup_expired_sessions,
     validate_origin,
+    verify_password,
+)
+from backend.app.services.totp import (
+    build_otpauth_uri,
+    count_remaining_recovery_codes,
+    generate_recovery_codes,
+    generate_totp_secret,
+    hash_recovery_codes_json,
+    verify_and_consume_recovery_code,
+    verify_totp_code,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -85,7 +104,7 @@ def get_current_parent(
     auth_service = AuthService(db)
     parent = auth_service.get_current_user(session_token)
 
-    if not parent:
+    if not parent or not parent.is_active:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
     return auth_service, parent
@@ -239,7 +258,7 @@ def login(
         if "locked" in error_msg.lower() or "khóa" in error_msg.lower():
             raise HTTPException(status_code=429, detail=error_msg)
         elif "totp" in error_msg.lower() or "2 yếu tố" in error_msg.lower():
-            raise HTTPException(status_code=422, detail=error_msg)
+            raise HTTPException(status_code=401, detail=error_msg)
         elif "consent" in error_msg.lower():
             raise HTTPException(status_code=422, detail=error_msg)
         else:
@@ -291,3 +310,169 @@ def get_me(
     """Get current authenticated parent information."""
     _, parent = auth
     return AuthMeResponse(user=parent)
+
+
+def _require_parent_or_admin_for_2fa(parent: "Parent") -> None:
+    if getattr(parent, "role", "parent") not in ("parent", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only parent or admin accounts can manage 2FA",
+        )
+
+
+@router.get(
+    "/2fa/status",
+    response_model=TotpStatusResponse,
+    summary="Get TOTP 2FA status for current authenticated user",
+)
+def get_2fa_status(
+    auth: tuple[AuthService, "Parent"] = Depends(get_current_parent),
+) -> TotpStatusResponse:
+    """Return whether 2FA is enabled and how many recovery codes remain."""
+    _, parent = auth
+    remaining = (
+        count_remaining_recovery_codes(parent.totp_recovery_codes_hash_json)
+        if parent.totp_enabled
+        else 0
+    )
+    return TotpStatusResponse(
+        enabled=bool(parent.totp_enabled),
+        recovery_codes_remaining=remaining,
+    )
+
+
+@router.post(
+    "/2fa/enroll",
+    response_model=TotpEnrollResponse,
+    summary="Begin RFC 6238 TOTP 2FA enrollment (Parent/Admin)",
+    dependencies=[Depends(require_csrf)],
+)
+def enroll_2fa(
+    auth: tuple[AuthService, "Parent"] = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> TotpEnrollResponse:
+    """Generate a new TOTP secret encrypted at rest; remains disabled until verified."""
+    _, parent = auth
+    _require_parent_or_admin_for_2fa(parent)
+
+    if parent.totp_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="2FA is already enabled; disable it before re-enrolling",
+        )
+
+    secret = generate_totp_secret()
+    otpauth_uri = build_otpauth_uri(secret, parent.email)
+    parent.totp_secret_encrypted = encrypt_sensitive(secret)
+    parent.totp_enabled = False
+    parent.totp_recovery_codes_hash_json = None
+    parent.totp_last_used_step = None
+    db.commit()
+
+    return TotpEnrollResponse(secret=secret, otpauth_uri=otpauth_uri)
+
+
+@router.post(
+    "/2fa/verify",
+    response_model=TotpVerifyResponse,
+    summary="Verify TOTP code to activate 2FA and issue 8 single-use recovery codes",
+    dependencies=[Depends(require_csrf)],
+)
+def verify_2fa(
+    request: Request,
+    data: TotpVerifyRequest,
+    auth: tuple[AuthService, "Parent"] = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> TotpVerifyResponse:
+    """Confirm enrollment with a valid 6-digit TOTP code and enable 2FA."""
+    _, parent = auth
+    _require_parent_or_admin_for_2fa(parent)
+
+    if parent.totp_enabled:
+        raise HTTPException(status_code=409, detail="2FA is already enabled")
+    if not parent.totp_secret_encrypted:
+        raise HTTPException(status_code=422, detail="2FA enrollment has not been started")
+
+    secret = decrypt_sensitive(parent.totp_secret_encrypted)
+    matched_step = verify_totp_code(
+        secret,
+        data.code,
+        last_used_step=parent.totp_last_used_step,
+    )
+    if matched_step is None:
+        raise HTTPException(status_code=401, detail="Invalid TOTP code")
+
+    recovery_codes = generate_recovery_codes(8)
+    parent.totp_enabled = True
+    parent.totp_last_used_step = matched_step
+    parent.totp_recovery_codes_hash_json = hash_recovery_codes_json(recovery_codes)
+
+    create_audit_log(
+        db,
+        request,
+        parent.id,
+        action=AuditAction.TOTP_ENABLED,
+        target_type="parent",
+        target_id=parent.id,
+        old_value={"totp_enabled": False},
+        new_value={"totp_enabled": True, "recovery_codes_count": len(recovery_codes)},
+    )
+    db.commit()
+
+    return TotpVerifyResponse(enabled=True, recovery_codes=recovery_codes)
+
+
+@router.post(
+    "/2fa/disable",
+    response_model=TotpDisableResponse,
+    summary="Disable TOTP 2FA (requires current password and valid TOTP or recovery code)",
+    dependencies=[Depends(require_csrf)],
+)
+def disable_2fa(
+    request: Request,
+    data: TotpDisableRequest,
+    auth: tuple[AuthService, "Parent"] = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> TotpDisableResponse:
+    """Disable 2FA after verifying current password and a valid TOTP or recovery code."""
+    _, parent = auth
+    _require_parent_or_admin_for_2fa(parent)
+
+    if not parent.totp_enabled or not parent.totp_secret_encrypted:
+        raise HTTPException(status_code=409, detail="2FA is not enabled")
+
+    if not verify_password(data.password, parent.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid password")
+
+    secret = decrypt_sensitive(parent.totp_secret_encrypted)
+    matched_step = verify_totp_code(
+        secret,
+        data.code,
+        last_used_step=parent.totp_last_used_step,
+    )
+    if matched_step is None:
+        ok_recovery, _ = verify_and_consume_recovery_code(
+            data.code,
+            parent.totp_recovery_codes_hash_json,
+        )
+        if not ok_recovery:
+            raise HTTPException(status_code=401, detail="Invalid TOTP or recovery code")
+
+    parent.totp_enabled = False
+    parent.totp_secret_encrypted = None
+    parent.totp_recovery_codes_hash_json = None
+    parent.totp_last_used_step = None
+
+    create_audit_log(
+        db,
+        request,
+        parent.id,
+        action=AuditAction.TOTP_DISABLED,
+        target_type="parent",
+        target_id=parent.id,
+        old_value={"totp_enabled": True},
+        new_value={"totp_enabled": False},
+    )
+    db.commit()
+
+    return TotpDisableResponse(enabled=False)

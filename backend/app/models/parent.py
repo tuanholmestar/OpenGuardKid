@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from backend.app.core.database import Base
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from backend.app.models.child import Child
     from backend.app.models.pairing_code import PairingCode
     from backend.app.models.policy import Policy
+    from backend.app.models.reward_task import RewardTask
     from backend.app.models.session import Session
 
 
@@ -39,6 +40,9 @@ class Parent(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     consent_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     totp_secret_encrypted: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    totp_recovery_codes_hash_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    totp_last_used_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utc_now)
@@ -56,6 +60,7 @@ class Parent(Base):
         "AccessRequest", back_populates="handler"
     )
     sessions: Mapped[list[Session]] = relationship("Session", back_populates="user", cascade="all, delete-orphan")
+    reward_tasks: Mapped[list[RewardTask]] = relationship("RewardTask", back_populates="parent", cascade="all, delete-orphan")
 
     @validates("email")
     def normalize_email(self, _key: str, value: str) -> str:

@@ -573,6 +573,8 @@ async def run_agent(
             if configure_system_dns:
                 system_dns_applied = dns_configurator.enable_local_dns("127.0.0.1")
                 if system_dns_applied:
+                    service.expected_system_dns = "127.0.0.1"
+                    service.dns_interface_name = dns_interface
                     print(f"[DNS Proxy] Pointed adapter '{dns_interface}' to 127.0.0.1 (backup saved)")
                 else:
                     print(f"[DNS Proxy] Warning: failed to point adapter '{dns_interface}' to 127.0.0.1")

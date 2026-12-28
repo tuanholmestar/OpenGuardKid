@@ -74,6 +74,11 @@ class EventStore:
                     integrity_json TEXT NOT NULL DEFAULT '{}',
                     saved_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS agent_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._ensure_active_policy_columns()
@@ -303,6 +308,60 @@ class EventStore:
             event_cursor = self.connection.execute("DELETE FROM events")
             deleted_events = event_cursor.rowcount
         return int(deleted_events)
+
+    def wipe_cached_events(self) -> int:
+        """Delete ONLY cached local activity/domain/outbox events in the SQLite DB.
+
+        Never touches pairing credentials, system files, active_policy, daily_usage,
+        agent_state, or any file outside this SQLite database.
+        """
+        return self.clear_all_events()
+
+    def get_state(self, key: str) -> Optional[str]:
+        """Return a persisted key-value entry from `agent_state`, or None if absent."""
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return None
+        row = self.connection.execute(
+            "SELECT value FROM agent_state WHERE key = ?",
+            (clean_key,),
+        ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set_state(
+        self,
+        key: str,
+        value: str,
+        updated_at: Optional[datetime] = None,
+    ) -> None:
+        """Persist a key-value entry in `agent_state`."""
+        clean_key = (key or "").strip()
+        if not clean_key:
+            raise ValueError("State key must be non-empty.")
+        ts = (updated_at or datetime.now(timezone.utc)).isoformat()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO agent_state (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key)
+                DO UPDATE SET value = excluded.value,
+                              updated_at = excluded.updated_at
+                """,
+                (clean_key, str(value), ts),
+            )
+
+    def delete_state(self, key: str) -> bool:
+        """Delete a key-value entry from `agent_state`. Returns True if deleted."""
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return False
+        with self.connection:
+            cursor = self.connection.execute(
+                "DELETE FROM agent_state WHERE key = ?",
+                (clean_key,),
+            )
+        return cursor.rowcount > 0
 
     def clear_active_policy(self) -> None:
         """Delete cached active policy record when enrolling/re-pairing a device."""

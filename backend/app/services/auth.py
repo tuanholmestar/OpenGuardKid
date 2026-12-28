@@ -341,13 +341,58 @@ class AuthService:
             self.db.commit()
             raise ValueError("Invalid credentials")
 
-        # Check TOTP if enabled (parent has totp_secret_encrypted)
-        if parent.totp_secret_encrypted:
-            if not totp_code:
-                raise ValueError("TOTP code required")
-            # TODO: Implement TOTP verification when encryption key is available
-            # For MVP, skip TOTP check if not implemented
-            pass
+        # Check TOTP if 2FA is enabled on this account
+        if parent.totp_enabled:
+            from backend.app.core.crypto import decrypt_sensitive
+            from backend.app.services.totp import (
+                verify_and_consume_recovery_code,
+                verify_totp_code,
+            )
+
+            def _record_totp_failure(msg: str) -> None:
+                parent.failed_login_attempts += 1
+                if parent.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
+                    parent.locked_until = datetime.now(timezone.utc) + timedelta(
+                        seconds=LOCKOUT_DURATION_SECONDS
+                    )
+                self.db.commit()
+                raise ValueError(msg)
+
+            cleaned_code = (totp_code or "").strip()
+            if not cleaned_code:
+                _record_totp_failure("TOTP code required")
+
+            if not parent.totp_secret_encrypted:
+                _record_totp_failure("Invalid TOTP code")
+
+            secret = decrypt_sensitive(parent.totp_secret_encrypted)
+            matched_step = verify_totp_code(
+                secret,
+                cleaned_code,
+                last_used_step=parent.totp_last_used_step,
+            )
+            if matched_step is not None:
+                parent.totp_last_used_step = matched_step
+            else:
+                ok_recovery, updated_hashes_json = verify_and_consume_recovery_code(
+                    cleaned_code,
+                    parent.totp_recovery_codes_hash_json,
+                )
+                if ok_recovery:
+                    parent.totp_recovery_codes_hash_json = updated_hashes_json
+                    recovery_audit = AuditLog(
+                        parent_id=parent.id,
+                        actor=f"Phụ huynh ({parent.full_name})",
+                        action="totp_recovery_used",
+                        target_type="parent",
+                        target_id=parent.id,
+                        old_value="TOTP recovery code",
+                        new_value="Sử dụng mã khôi phục 2FA (đã tiêu thụ 1 mã)",
+                        ip_address="127.0.0.1",
+                    )
+                    self.db.add(recovery_audit)
+                else:
+                    _record_totp_failure("Invalid TOTP code")
 
         # Reset failed attempts on successful login
         parent.failed_login_attempts = 0
@@ -404,12 +449,14 @@ class AuthService:
         return revoke_session(self.db, session_token)
 
     def get_current_user(self, session_token: str) -> Parent | None:
-        """Get parent from session token."""
+        """Get parent from session token if active."""
         session = get_session(self.db, session_token)
         if not session:
             return None
 
         parent = self.db.get(Parent, session.user_id)
+        if not parent or not parent.is_active:
+            return None
         return parent
 
 
@@ -430,4 +477,6 @@ def get_current_parent(db: Session, session_token: str) -> Parent | None:
         return None
 
     parent = db.get(Parent, session.user_id)
+    if not parent or not parent.is_active:
+        return None
     return parent

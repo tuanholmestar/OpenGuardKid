@@ -68,6 +68,7 @@ def heartbeat(
             # the ingestion guard or in a concurrent request.
             db.execute(delete(Event).where(Event.child_id == device.child_id))
             device.pending_data_wipe_at = None
+            device.data_wipe_completed_at = completed_at
 
     # Latest active policy version for this device's child (Backend-authoritative)
     active_policy = db.execute(
@@ -92,8 +93,17 @@ def heartbeat(
         device.applied_policy_version = data.policy_version
 
     # Backend-authoritative timestamp
-    device.last_seen_at = datetime.now(timezone.utc)
-    
+    now = datetime.now(timezone.utc)
+    device.last_seen_at = now
+
+    # Auto-clear expired server-authoritative pause so pause expires cleanly across restarts
+    if device.paused_until is not None:
+        paused_until_utc = device.paused_until
+        if paused_until_utc.tzinfo is None:
+            paused_until_utc = paused_until_utc.replace(tzinfo=timezone.utc)
+        if paused_until_utc <= now:
+            device.paused_until = None
+
     # NOTE: The following fields are BACKEND-AUTHORITATIVE and must NOT be overwritten by Agent:
     # - is_locked (controlled by Parent lock/unlock commands)
     # - lock_message (controlled by Parent lock command)
@@ -103,9 +113,8 @@ def heartbeat(
 
     db.commit()
     db.refresh(device)
-    
+
     # Pending commands for this device (not expired, not yet acknowledged)
-    now = datetime.now(timezone.utc)
     pending_commands = db.execute(
         select(Command).where(
             Command.device_id == device.id,
@@ -129,10 +138,11 @@ def heartbeat(
         policy_version=latest_policy_version,
         policy_updated=policy_updated,
         commands=commands_payload,
-        server_time=datetime.now(timezone.utc).isoformat(),
+        server_time=now.isoformat(),
         pending_data_wipe_at=(
             device.pending_data_wipe_at.isoformat()
             if device.pending_data_wipe_at
             else None
         ),
+        paused_until=device.paused_until,
     )

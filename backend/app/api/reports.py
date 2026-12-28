@@ -1,21 +1,31 @@
 """Reports API routes for the Dashboard."""
 
+import csv
+import io
 import json
-from fastapi import APIRouter, Depends, Query, HTTPException, Request
-from sqlalchemy import select, func, and_, case, extract, delete
+import re
+import secrets
+from fastapi import APIRouter, Depends, Query, HTTPException, Request, Response
+from sqlalchemy import select, func, and_, case, extract, delete, or_
 from sqlalchemy.orm import Session
 from datetime import datetime, date, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
 from backend.app.core.database import get_db
-from backend.app.models import Event, Child, Policy, Device, AccessRequest
+from backend.app.models import Event, Child, Policy, Device, AccessRequest, Command
 from backend.app.api.auth import get_current_parent, require_csrf
 from backend.app.api.children import get_effective_bonus_today_min
 from backend.app.services.ownership import get_child_for_parent, OwnershipError
 from backend.app.core.crypto import decrypt_sensitive
 from backend.app.services.event_subject_crypto import decrypt_subject
 from backend.app.services.retention import run_retention
-from backend.app.services.audit_log import create_audit_log, get_audit_log_plaintext
+from backend.app.services.audit_log import (
+    create_audit_log,
+    get_audit_log_plaintext,
+    get_audit_logs,
+    get_audit_logs_for_child,
+    redact_sensitive_for_child_view,
+)
 from backend.app.schemas.audit_log import AuditAction
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
@@ -550,15 +560,32 @@ def audit_history(
 ) -> Dict[str, Any]:
     _, parent = auth
 
-    from backend.app.services.audit_log import get_audit_logs
-
     filters: Dict[str, Any] = {}
     if action:
         filters["action"] = action
-    if child_id:
-        filters["child_id"] = child_id
 
-    logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
+    is_child_view = getattr(parent, "role", "parent") == "child-view"
+    if is_child_view:
+        scoped_child_id = getattr(parent, "child_view_child_id", None)
+        if not scoped_child_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Child view account is not bound to an assigned child",
+            )
+        if child_id is not None and child_id != scoped_child_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Child view is restricted to its assigned child",
+            )
+        logs, total = get_audit_logs_for_child(db, scoped_child_id, filters, page, page_size)
+    else:
+        if child_id:
+            filters["child_id"] = child_id
+        logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
+
+    def _serialize_val(raw):
+        parsed = _parse_audit_value(raw)
+        return redact_sensitive_for_child_view(parsed) if is_child_view else parsed
 
     return {
         "logs": [
@@ -568,8 +595,8 @@ def audit_history(
                 "action": log.action,
                 "target_type": log.target_type,
                 "target_id": log.target_id,
-                "old_value": _parse_audit_value(get_audit_log_plaintext(log)[0]),
-                "new_value": _parse_audit_value(get_audit_log_plaintext(log)[1]),
+                "old_value": _serialize_val(get_audit_log_plaintext(log)[0]),
+                "new_value": _serialize_val(get_audit_log_plaintext(log)[1]),
                 "created_at": log.created_at.isoformat() if log.created_at else None,
             }
             for log in logs
@@ -578,6 +605,88 @@ def audit_history(
         "page": page,
         "page_size": page_size,
     }
+
+
+@router.get(
+    "/export/csv",
+    summary="Export child activity report as CSV (UTF-8 BOM, formula-injection safe)",
+)
+def export_report_csv(
+    child_id: str = Query(..., description="Child ID"),
+    days: int = Query(7, ge=1, le=90, description="Number of days to export (1..90)"),
+    auth: AuthTuple = Depends(get_current_parent),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Export recent activity telemetry for an authorized child as CSV.
+
+    Supports both owning ``parent`` accounts (404 for foreign children) and
+    delegated ``child-view`` accounts (403 for any child other than the bound child).
+    Every cell is sanitized with ``sanitize_csv_cell()`` to neutralize spreadsheet
+    formula / DDE injection.
+    """
+    _, parent = auth
+
+    if getattr(parent, "role", "parent") == "child-view":
+        scoped_child_id = getattr(parent, "child_view_child_id", None)
+        if not scoped_child_id or child_id != scoped_child_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Child view is restricted to its assigned child",
+            )
+        child = db.get(Child, child_id)
+        if child is None:
+            raise HTTPException(status_code=404, detail="Child not found")
+    else:
+        try:
+            child = get_child_for_parent(db, child_id, parent.id)
+        except OwnershipError:
+            raise HTTPException(status_code=404, detail="Child not found")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    events = db.execute(
+        select(Event)
+        .where(Event.child_id == child.id, Event.ts >= cutoff)
+        .order_by(Event.ts.desc())
+    ).scalars().all()
+
+    child_name = _decrypt_child_name(child)
+
+    buffer = io.StringIO()
+    # UTF-8 BOM for proper Unicode display in Excel
+    buffer.write("\ufeff")
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            sanitize_csv_cell("timestamp"),
+            sanitize_csv_cell("child_name"),
+            sanitize_csv_cell("device_id"),
+            sanitize_csv_cell("type"),
+            sanitize_csv_cell("subject"),
+            sanitize_csv_cell("duration_sec"),
+        ]
+    )
+    for ev in events:
+        subject_text = _decrypt_subject_or_none(ev) or ""
+        writer.writerow(
+            [
+                sanitize_csv_cell(ev.ts.isoformat() if ev.ts else ""),
+                sanitize_csv_cell(child_name),
+                sanitize_csv_cell(ev.device_id),
+                sanitize_csv_cell(ev.type),
+                sanitize_csv_cell(subject_text),
+                sanitize_csv_cell(ev.duration_sec),
+            ]
+        )
+
+    safe_child_id = re.sub(r"[^A-Za-z0-9_-]", "", child.id) or "child"
+    csv_bytes = buffer.getvalue().encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="openguard-report-{safe_child_id}.csv"',
+        },
+    )
 
 
 @router.post(
@@ -623,6 +732,30 @@ def delete_child_data(
     wipe_requested_at = datetime.now(timezone.utc)
     for device in child.devices:
         device.pending_data_wipe_at = wipe_requested_at
+        if device.is_active:
+            existing_pending_wipe = db.execute(
+                select(Command).where(
+                    Command.device_id == device.id,
+                    Command.command_type == "wipe_cache",
+                    Command.status == "pending",
+                    or_(Command.expires_at.is_(None), Command.expires_at > wipe_requested_at),
+                )
+            ).scalar_one_or_none()
+            if existing_pending_wipe is None:
+                db.add(
+                    Command(
+                        id=secrets.token_urlsafe(24),
+                        device_id=device.id,
+                        command_type="wipe_cache",
+                        status="pending",
+                        parameters_json={
+                            "child_id": child.id,
+                            "requested_at": wipe_requested_at.isoformat(),
+                        },
+                        issued_by=parent.id,
+                        expires_at=wipe_requested_at + timedelta(hours=24),
+                    )
+                )
 
     create_audit_log(
         db,

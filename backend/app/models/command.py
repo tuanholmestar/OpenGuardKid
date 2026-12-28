@@ -21,7 +21,7 @@ class Command(Base):
     __tablename__ = "commands"
     __table_args__ = (
         CheckConstraint(
-            "command_type IN ('lock', 'unlock', 'bonus_15m', 'pause_2h')",
+            "command_type IN ('lock', 'unlock', 'bonus_15m', 'pause_2h', 'wipe_cache')",
             name="ck_commands_command_type_valid",
         ),
         CheckConstraint(

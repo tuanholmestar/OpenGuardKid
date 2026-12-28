@@ -56,6 +56,14 @@ def acknowledge_command(
     if not command:
         raise HTTPException(status_code=404, detail="Command not found")
 
+    # Idempotent ACK: duplicate acknowledgements by the owning device return 200 OK cleanly
+    if command.status == "acknowledged":
+        return CommandAckResponse(
+            id=command.id,
+            status=command.status,
+            acknowledged_at=command.acknowledged_at.isoformat() if command.acknowledged_at else None,
+        )
+
     if command.status != "pending":
         raise HTTPException(status_code=422, detail="Command is not in pending state")
 
@@ -68,7 +76,10 @@ def acknowledge_command(
 
     command.status = "acknowledged"
     command.acknowledged_at = now
-    db.commit()
+
+    if command.command_type == "wipe_cache":
+        device.pending_data_wipe_at = None
+        device.data_wipe_completed_at = now
 
     # Audit log: parent_id is the child's parent (ownership chain)
     child = db.get(Child, device.child_id)
@@ -81,9 +92,14 @@ def acknowledge_command(
         action=AuditAction.COMMAND_ACKNOWLEDGED,
         target_type="command",
         target_id=command.id,
-        child_id=command.device_id,
-        new_value={"command_id": command.id, "status": "acknowledged"},
+        child_id=device.child_id,
+        new_value={
+            "command_id": command.id,
+            "command_type": command.command_type,
+            "status": "acknowledged",
+        },
     )
+    db.commit()
 
     return CommandAckResponse(
         id=command.id,

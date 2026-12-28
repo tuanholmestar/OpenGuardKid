@@ -159,6 +159,247 @@ function installFetchStub() {
       activePolicy = { ...patchedPolicy, is_active: true };
       return jsonResponse({ policy: activePolicy, policy_version: activePolicy.version });
     }
+    // Wave 2B endpoints
+    if (method === 'GET' && path === '/children/child-1') {
+      return jsonResponse({
+        id: CHILD,
+        parent_id: 'parent-1',
+        name: 'Nhân A',
+        age: 10,
+        bonus_today_min: 15,
+      });
+    }
+    if (method === 'GET' && path === '/children/child-1/child-view') {
+      return jsonResponse({
+        accounts: [
+          {
+            id: 'cv-1',
+            email: 'be@example.com',
+            full_name: 'Child View (Nhân A)',
+            role: 'child-view',
+            child_id: CHILD,
+            is_active: true,
+            created_at: '2026-12-27T10:00:00Z',
+          },
+        ],
+      });
+    }
+    if (method === 'POST' && path === '/children/child-1/child-view') {
+      return jsonResponse(
+        {
+          id: 'cv-new-1',
+          email: body.email,
+          full_name: body.full_name || 'Child View (Nhân A)',
+          role: 'child-view',
+          child_id: CHILD,
+          is_active: true,
+          created_at: '2026-12-27T10:05:00Z',
+        },
+        201
+      );
+    }
+    if (method === 'DELETE' && /^\/children\/child-1\/child-view\/[^/]+$/.test(path)) {
+      const accountId = path.split('/').pop();
+      return jsonResponse({ revoked: true, account_id: accountId });
+    }
+    if (method === 'GET' && path === '/children/child-1/app-groups') {
+      return jsonResponse({
+        groups: [
+          {
+            id: 'grp-1',
+            child_id: CHILD,
+            name: 'Games',
+            description: 'PC Games',
+            daily_limit_min: 45,
+            is_archived: false,
+            items: [{ id: 'itm-1', app_identifier: 'steam.exe', display_name: 'Steam' }],
+            created_at: '2026-12-27T08:00:00Z',
+            updated_at: '2026-12-27T08:00:00Z',
+          },
+        ],
+      });
+    }
+    if (method === 'POST' && path === '/children/child-1/app-groups') {
+      return jsonResponse(
+        {
+          id: 'grp-created-1',
+          child_id: CHILD,
+          name: body.name,
+          description: body.description ?? null,
+          daily_limit_min: body.daily_limit_min ?? null,
+          is_archived: false,
+          items: (body.items || []).map((it, idx) => ({
+            id: `itm-${idx}`,
+            app_identifier: it.app_identifier,
+            display_name: it.display_name ?? null,
+          })),
+          created_at: '2026-12-27T09:00:00Z',
+          updated_at: '2026-12-27T09:00:00Z',
+        },
+        201
+      );
+    }
+    if (method === 'PATCH' && /^\/children\/child-1\/app-groups\/[^/]+$/.test(path)) {
+      const gid = path.split('/').pop();
+      return jsonResponse({
+        id: gid,
+        child_id: CHILD,
+        name: body.name || 'Games',
+        description: body.description ?? null,
+        daily_limit_min: body.daily_limit_min ?? null,
+        is_archived: Boolean(body.is_archived),
+        items: (body.items || []).map((it, idx) => ({
+          id: `itm-${idx}`,
+          app_identifier: it.app_identifier,
+          display_name: it.display_name ?? null,
+        })),
+        created_at: '2026-12-27T08:00:00Z',
+        updated_at: '2026-12-27T09:30:00Z',
+      });
+    }
+    if (method === 'DELETE' && /^\/children\/child-1\/app-groups\/[^/?]+(?:\?archive=true)?$/.test(path)) {
+      const archived = path.includes('archive=true');
+      const gid = path.split('?')[0].split('/').pop();
+      return jsonResponse({ id: gid, archived, deleted: !archived });
+    }
+    if (method === 'GET' && path === '/children/child-1/app-groups/usage') {
+      return jsonResponse({
+        child_id: CHILD,
+        date: '2026-12-27',
+        groups: [
+          {
+            group_id: 'grp-1',
+            name: 'Games',
+            daily_limit_min: 45,
+            used_min: 30.5,
+            remaining_min: 14.5,
+            exceeded: false,
+          },
+        ],
+      });
+    }
+    if (method === 'GET' && path === '/children/child-1/reward-tasks') {
+      return jsonResponse({
+        tasks: [
+          {
+            id: 'task-1',
+            child_id: CHILD,
+            parent_id: 'parent-1',
+            title: 'Làm bài tập Toán',
+            description: 'Trang 42',
+            reward_minutes: 20,
+            due_at: null,
+            status: 'assigned',
+            child_note: null,
+            parent_note: null,
+            submitted_at: null,
+            resolved_at: null,
+            credited_at: null,
+            created_at: '2026-12-27T07:00:00Z',
+            updated_at: '2026-12-27T07:00:00Z',
+          },
+        ],
+      });
+    }
+    if (method === 'POST' && path === '/children/child-1/reward-tasks') {
+      return jsonResponse(
+        {
+          id: 'task-created-1',
+          child_id: CHILD,
+          parent_id: 'parent-1',
+          title: body.title,
+          description: body.description ?? null,
+          reward_minutes: body.reward_minutes,
+          due_at: body.due_at ?? null,
+          status: 'assigned',
+          child_note: null,
+          parent_note: null,
+          submitted_at: null,
+          resolved_at: null,
+          credited_at: null,
+          created_at: '2026-12-27T10:00:00Z',
+          updated_at: '2026-12-27T10:00:00Z',
+        },
+        201
+      );
+    }
+    if (method === 'POST' && /^\/children\/child-1\/reward-tasks\/[^/]+\/submit$/.test(path)) {
+      const tid = path.split('/')[4];
+      return jsonResponse({
+        id: tid,
+        child_id: CHILD,
+        parent_id: 'parent-1',
+        title: 'Làm bài tập Toán',
+        description: null,
+        reward_minutes: 20,
+        due_at: null,
+        status: 'submitted',
+        child_note: body.child_note ?? null,
+        parent_note: null,
+        submitted_at: '2026-12-27T10:15:00Z',
+        resolved_at: null,
+        credited_at: null,
+        created_at: '2026-12-27T10:00:00Z',
+        updated_at: '2026-12-27T10:15:00Z',
+      });
+    }
+    if (method === 'POST' && /^\/children\/child-1\/reward-tasks\/[^/]+\/review$/.test(path)) {
+      const tid = path.split('/')[4];
+      const approved = body.decision === 'approve';
+      return jsonResponse({
+        id: tid,
+        child_id: CHILD,
+        parent_id: 'parent-1',
+        title: 'Làm bài tập Toán',
+        description: null,
+        reward_minutes: 20,
+        due_at: null,
+        status: approved ? 'approved' : 'rejected',
+        child_note: 'Con làm xong rồi ạ',
+        parent_note: body.parent_note ?? null,
+        submitted_at: '2026-12-27T10:15:00Z',
+        resolved_at: '2026-12-27T10:20:00Z',
+        credited_at: approved ? '2026-12-27T10:20:00Z' : null,
+        created_at: '2026-12-27T10:00:00Z',
+        updated_at: '2026-12-27T10:20:00Z',
+      });
+    }
+    if (method === 'GET' && path === '/auth/2fa/status') {
+      return jsonResponse({ enabled: false, recovery_codes_remaining: 0 });
+    }
+    if (method === 'POST' && path === '/auth/2fa/enroll') {
+      return jsonResponse({
+        secret: 'JBSWY3DPEHPK3PXP',
+        otpauth_uri: 'otpauth://totp/OpenGuard%20Kids:parent@example.com?secret=JBSWY3DPEHPK3PXP&issuer=OpenGuard+Kids',
+      });
+    }
+    if (method === 'POST' && path === '/auth/2fa/verify') {
+      if (body.code === '000000') {
+        return jsonResponse({ detail: 'Invalid TOTP code' }, 401);
+      }
+      return jsonResponse({
+        enabled: true,
+        recovery_codes: ['AAAA-BBBB', 'CCCC-DDDD', 'EEEE-FFFF', 'GGGG-HHHH', 'JJJJ-KKKK', 'LLLL-MMMM', 'NNNN-PPPP', 'QQQQ-RRRR'],
+      });
+    }
+    if (method === 'POST' && path === '/auth/2fa/disable') {
+      return jsonResponse({ enabled: false });
+    }
+    if (method === 'GET' && /^\/reports\/export\/csv\?child_id=child-1&days=7$/.test(path)) {
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name) => {
+            const k = String(name).toLowerCase();
+            if (k === 'content-type') return 'text/csv; charset=utf-8';
+            if (k === 'content-disposition') return 'attachment; filename="openguard-report-child-1.csv"';
+            return '';
+          },
+        },
+        text: async () => '\ufefftimestamp,child_name,device_id,type,subject,duration_sec\n2026-12-27T08:00:00Z,Nhân A,dev-1,domain_query,vio.edu.vn,600\n',
+      };
+    }
     throw new Error(`Unexpected request: ${method} ${path}`);
   };
 }
@@ -475,4 +716,228 @@ test('real mode caches lastRealSessionUser so mutations preserve state.parentNam
     mode: 'block',
   });
   assert.equal(afterMutation.state.parentName, 'Nguyễn Thị Lan');
+});
+
+test('Wave 2B F5: createChildViewAccount, listChildViewAccounts & revokeChildViewAccount', async () => {
+  await assert.rejects(
+    () => apiClient.createChildViewAccount(CHILD, { email: 'kid@example.com', password: 'short' }),
+    (err) => err instanceof ApiError && err.status === 422
+  );
+  assert.equal(fetchCalls.length, 0, 'password < 10 chars rejected client-side before fetch');
+
+  const created = await apiClient.createChildViewAccount(CHILD, {
+    email: 'kid1@example.com',
+    password: 'StrongKidPassword123',
+    fullName: 'Góc Bé Minh',
+  });
+  assert.equal(created.id, 'cv-new-1');
+  assert.equal(created.email, 'kid1@example.com');
+  assert.equal(created.role, 'child-view');
+  assert.equal(created.childId, CHILD);
+
+  const postCall = calls('POST', (c) => c.path === '/children/child-1/child-view')[0];
+  assert.ok(postCall, 'must POST /children/child-1/child-view');
+  assert.equal(postCall.body.full_name, 'Góc Bé Minh');
+
+  const listed = await apiClient.listChildViewAccounts(CHILD);
+  assert.equal(listed.accounts.length, 1);
+  assert.equal(listed.accounts[0].isActive, true);
+
+  const revoked = await apiClient.revokeChildViewAccount(CHILD, 'cv-new-1');
+  assert.deepEqual(revoked, { revoked: true, account_id: 'cv-new-1' });
+  assert.equal(
+    calls('DELETE', (c) => c.path === '/children/child-1/child-view/cv-new-1').length,
+    1
+  );
+});
+
+test('Wave 2B F1: createAppGroup, updateAppGroup, deleteAppGroup(archive) & getAppGroupsUsage', async () => {
+  const created = await apiClient.createAppGroup(CHILD, {
+    name: 'Nhóm Game',
+    description: 'Game cuối ngày',
+    dailyLimitMin: 45,
+    items: [{ appIdentifier: 'Steam.EXE', displayName: 'Steam' }],
+  });
+  assert.equal(created.id, 'grp-created-1');
+  assert.equal(created.dailyLimitMin, 45);
+  assert.equal(created.items[0].appIdentifier, 'steam.exe');
+
+  const postCall = calls('POST', (c) => c.path === '/children/child-1/app-groups')[0];
+  assert.deepEqual(postCall.body, {
+    name: 'Nhóm Game',
+    description: 'Game cuối ngày',
+    daily_limit_min: 45,
+    items: [{ app_identifier: 'steam.exe', display_name: 'Steam' }],
+  });
+
+  const updated = await apiClient.updateAppGroup(CHILD, 'grp-created-1', {
+    dailyLimitMin: null,
+  });
+  assert.equal(updated.dailyLimitMin, null);
+  const patchCall = calls('PATCH', (c) => c.path === '/children/child-1/app-groups/grp-created-1')[0];
+  assert.equal(patchCall.body.daily_limit_min, null);
+
+  const usage = await apiClient.getAppGroupsUsage(CHILD);
+  assert.equal(usage.childId, CHILD);
+  assert.equal(usage.groups.length, 1);
+  assert.equal(usage.groups[0].usedMin, 30.5);
+  assert.equal(usage.groups[0].remainingMin, 14.5);
+  assert.equal(usage.groups[0].exceeded, false);
+
+  const archived = await apiClient.deleteAppGroup(CHILD, 'grp-created-1', { archive: true });
+  assert.deepEqual(archived, { id: 'grp-created-1', archived: true, deleted: false });
+  assert.equal(
+    calls('DELETE', (c) => c.path === '/children/child-1/app-groups/grp-created-1?archive=true').length,
+    1
+  );
+});
+
+test('Wave 2B F1: createRewardTask, submitRewardTask & reviewRewardTask', async () => {
+  const created = await apiClient.createRewardTask(CHILD, {
+    title: 'Làm bài tập Toán',
+    description: 'Trang 42',
+    rewardMinutes: 20,
+  });
+  assert.equal(created.id, 'task-created-1');
+  assert.equal(created.rewardMinutes, 20);
+  assert.equal(created.status, 'assigned');
+
+  const postCreate = calls('POST', (c) => c.path === '/children/child-1/reward-tasks')[0];
+  assert.deepEqual(postCreate.body, {
+    title: 'Làm bài tập Toán',
+    reward_minutes: 20,
+    description: 'Trang 42',
+  });
+
+  const submitted = await apiClient.submitRewardTask(CHILD, 'task-created-1', 'Con làm xong rồi ạ');
+  assert.equal(submitted.status, 'submitted');
+  assert.equal(submitted.childNote, 'Con làm xong rồi ạ');
+
+  const postSubmit = calls('POST', (c) => c.path === '/children/child-1/reward-tasks/task-created-1/submit')[0];
+  assert.deepEqual(postSubmit.body, { child_note: 'Con làm xong rồi ạ' });
+
+  const approved = await apiClient.reviewRewardTask(CHILD, 'task-created-1', 'approve', 'Giỏi lắm!');
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.parentNote, 'Giỏi lắm!');
+  assert.ok(approved.creditedAt, 'approved task must carry creditedAt');
+
+  const postReview = calls('POST', (c) => c.path === '/children/child-1/reward-tasks/task-created-1/review')[0];
+  assert.deepEqual(postReview.body, { decision: 'approve', parent_note: 'Giỏi lắm!' });
+});
+
+test('Wave 2B F5: enrollTotp, verifyTotpEnrollment (with 401 non-logout safety) & disableTotp', async () => {
+  let unauthorizedCalled = false;
+  apiClient.setUnauthorizedHandler(() => {
+    unauthorizedCalled = true;
+  });
+
+  try {
+    const status = await apiClient.getTotpStatus();
+    assert.deepEqual(status, { enabled: false, recoveryCodesRemaining: 0 });
+
+    const enrolled = await apiClient.enrollTotp();
+    assert.equal(enrolled.secret, 'JBSWY3DPEHPK3PXP');
+    assert.ok(enrolled.otpauthUri.startsWith('otpauth://totp/'));
+
+    // Invalid TOTP code returns 401 without forcing logout via unauthorizedHandler
+    await assert.rejects(
+      () => apiClient.verifyTotpEnrollment('000000'),
+      (err) => err instanceof ApiError && err.status === 401
+    );
+    assert.equal(unauthorizedCalled, false, '401 on /auth/2fa/verify must not trigger session logout');
+
+    const verified = await apiClient.verifyTotpEnrollment('123456');
+    assert.equal(verified.enabled, true);
+    assert.equal(verified.recoveryCodes.length, 8);
+
+    const disabled = await apiClient.disableTotp({ password: 'ParentPassword123', code: 'AAAA-BBBB' });
+    assert.equal(disabled.enabled, false);
+    const disableCall = calls('POST', (c) => c.path === '/auth/2fa/disable')[0];
+    assert.deepEqual(disableCall.body, { password: 'ParentPassword123', code: 'AAAA-BBBB' });
+  } finally {
+    apiClient.setUnauthorizedHandler(null);
+  }
+});
+
+test('Wave 2B F3: downloadReportCsv hits /reports/export/csv in Real Mode and falls back cleanly in Mock Mode', async () => {
+  const realCsv = await apiClient.downloadReportCsv({ id: CHILD, name: 'Nhân A' }, 7);
+  assert.equal(realCsv.filename, 'openguard-report-child-1.csv');
+  assert.ok(realCsv.csvText.includes('vio.edu.vn'));
+  assert.equal(
+    calls('GET', (c) => c.path === '/reports/export/csv?child_id=child-1&days=7').length,
+    1
+  );
+
+  // Mock mode fallback
+  apiClient.__setUseMockForTests(true);
+  const mockCsv = await apiClient.downloadReportCsv(
+    {
+      id: 'child-mock',
+      name: '=CMD()test',
+      report: {
+        dailyUsage: [{ day: 'T2', minutes: 20, limit: 90 }],
+        topApps: [],
+        topDomains: [],
+      },
+    },
+    7
+  );
+  assert.equal(mockCsv.filename, 'ogk-report-child-mock.csv');
+  assert.ok(mockCsv.csvText.startsWith('\uFEFF'));
+  assert.ok(mockCsv.csvText.includes('"\'=CMD()test"'));
+});
+
+test('Wave 2B F4: child-view real session hydrates assigned child, scoped audit logs & reward tasks without calling parent-only endpoints', async () => {
+  // Override /audit-logs to return a scoped child log carrying child_id
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    const path = String(url);
+    if (method === 'GET' && path === '/audit-logs?page=1&page_size=50') {
+      fetchCalls.push({ method, path, body: null });
+      return jsonResponse({
+        logs: [
+          {
+            id: 42,
+            child_id: CHILD,
+            actor: 'Phụ huynh',
+            action: 'policy_activated',
+            target_type: 'policy',
+            target_id: ACTIVE_POLICY_ID,
+            old_value: null,
+            new_value: { version: 1 },
+            ip_address: null,
+            created_at: '2026-12-27T08:00:00Z',
+          },
+        ],
+      });
+    }
+    return prevFetch(url, options);
+  };
+
+  quotaUsagePayload = {
+    child_id: CHILD,
+    used_today_min: 35,
+    bonus_today_min: 15,
+    limit_min: 105,
+  };
+
+  const state = await apiClient.getDashboardState({
+    id: 'cv-1',
+    email: 'be@example.com',
+    fullName: 'Child View (Nhân A)',
+    role: 'child-view',
+  });
+
+  assert.equal(state.children.length, 1);
+  assert.equal(state.children[0].id, CHILD);
+  assert.equal(state.children[0].usedTodayMin, 35);
+  assert.equal(state.children[0].dailyLimitMin, 105);
+  assert.equal(state.children[0].rewardTasks.length, 1);
+  assert.equal(state.auditLogs.length, 1);
+  assert.equal(state.auditLogs[0].ip, '—');
+
+  // Must NOT call parent-only list endpoints (/children or /devices)
+  assert.equal(calls('GET', (c) => c.path === '/children').length, 0);
+  assert.equal(calls('GET', (c) => c.path === '/devices').length, 0);
 });

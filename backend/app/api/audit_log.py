@@ -13,7 +13,11 @@ from backend.app.schemas.audit_log import (
     AuditLogResponse,
 )
 from backend.app.api.auth import get_current_parent
-from backend.app.services.audit_log import get_audit_logs
+from backend.app.services.audit_log import (
+    get_audit_logs,
+    get_audit_logs_for_child,
+    redact_sensitive_for_child_view,
+)
 
 router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
 
@@ -21,11 +25,14 @@ router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
 AuthTuple = tuple["AuthService", "Parent"]
 
 
-def _log_to_response(log) -> AuditLogResponse:
+def _log_to_response(log, *, redact_for_child_view: bool = False) -> AuditLogResponse:
     """Convert AuditLog model to AuditLogResponse schema.
 
     Task A: old_value/new_value are AES-GCM encrypted at rest. We decrypt
     them here (falling back to plaintext for legacy un-backfilled rows).
+    When ``redact_for_child_view`` is True, IP addresses are cleared and
+    sensitive keys (token/secret/password/hash/ip/key) are scrubbed from
+    old_value/new_value dicts.
     """
     # Parse JSON strings to dicts if needed
     def parse_value(v):
@@ -48,6 +55,14 @@ def _log_to_response(log) -> AuditLogResponse:
     from backend.app.services.audit_log import get_audit_log_plaintext
 
     old_plain, new_plain = get_audit_log_plaintext(log)
+    old_parsed = parse_value(old_plain)
+    new_parsed = parse_value(new_plain)
+    ip_address = log.ip_address
+
+    if redact_for_child_view:
+        ip_address = None
+        old_parsed = redact_sensitive_for_child_view(old_parsed)
+        new_parsed = redact_sensitive_for_child_view(new_parsed)
 
     return AuditLogResponse(
         id=log.id,
@@ -58,9 +73,9 @@ def _log_to_response(log) -> AuditLogResponse:
         target_type=log.target_type,
         target_id=log.target_id,
         target=f"{log.target_type}/{log.target_id}" if log.target_type and log.target_id else None,
-        old_value=parse_value(old_plain),
-        new_value=parse_value(new_plain),
-        ip_address=log.ip_address,
+        old_value=old_parsed,
+        new_value=new_parsed,
+        ip_address=ip_address,
         created_at=log.created_at.isoformat() if log.created_at else None,
     )
 
@@ -83,7 +98,7 @@ def list_audit_logs(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> AuditLogListResponse:
-    """Get audit logs for the authenticated parent with optional filters."""
+    """Get audit logs for the authenticated parent (or scoped child-view account)."""
     _, parent = auth
 
     filters = {}
@@ -93,12 +108,33 @@ def list_audit_logs(
         filters["target_type"] = target_type
     if target_id:
         filters["target_id"] = target_id
-    if child_id:
-        filters["child_id"] = child_id
     if start_date:
         filters["start_date"] = start_date
     if end_date:
         filters["end_date"] = end_date
+
+    if getattr(parent, "role", "parent") == "child-view":
+        scoped_child_id = getattr(parent, "child_view_child_id", None)
+        if not scoped_child_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Child view account is not bound to an assigned child",
+            )
+        if child_id is not None and child_id != scoped_child_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Child view is restricted to its assigned child",
+            )
+        logs, total = get_audit_logs_for_child(db, scoped_child_id, filters, page, page_size)
+        return AuditLogListResponse(
+            logs=[_log_to_response(log, redact_for_child_view=True) for log in logs],
+            total=total,
+            page=page,
+            page_size=page_size,
+        )
+
+    if child_id:
+        filters["child_id"] = child_id
 
     logs, total = get_audit_logs(db, parent.id, filters, page, page_size)
 
@@ -120,11 +156,25 @@ def get_audit_log(
     auth: AuthTuple = Depends(get_current_parent),
     db: Session = Depends(get_db),
 ) -> AuditLogResponse:
-    """Get audit log detail. Parent must own the log."""
+    """Get audit log detail. Parent must own the log; child-view is restricted to its child."""
     _, parent = auth
 
     from backend.app.models import AuditLog
     from sqlalchemy import select
+
+    if getattr(parent, "role", "parent") == "child-view":
+        scoped_child_id = getattr(parent, "child_view_child_id", None)
+        if not scoped_child_id:
+            raise HTTPException(status_code=404, detail="Audit log not found")
+        log = db.execute(
+            select(AuditLog).where(
+                AuditLog.id == log_id,
+                AuditLog.child_id == scoped_child_id,
+            )
+        ).scalar_one_or_none()
+        if not log:
+            raise HTTPException(status_code=404, detail="Audit log not found")
+        return _log_to_response(log, redact_for_child_view=True)
 
     log = db.execute(
         select(AuditLog).where(

@@ -1,13 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   AppWindow,
+  Archive,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Edit3,
   Globe,
+  Infinity as InfinityIcon,
+  Layers,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -56,7 +61,7 @@ function ToggleSwitch({ checked, onChange, disabled, label, invertColor = false 
 }
 
 export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onStateChange }) {
-  const [subTab, setSubTab] = useState('apps'); // 'apps' | 'web'
+  const [subTab, setSubTab] = useState('apps'); // 'apps' | 'groups' | 'web'
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddApp, setShowAddApp] = useState(false);
 
@@ -69,6 +74,22 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
   const [submittingApp, setSubmittingApp] = useState(false);
   const [formError, setFormError] = useState('');
 
+  // F1 App Group Budgets state
+  const [appGroups, setAppGroups] = useState([]);
+  const [groupUsageById, setGroupUsageById] = useState({});
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [showGroupForm, setShowGroupForm] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState(null);
+  const [groupName, setGroupName] = useState('');
+  const [groupDesc, setGroupDesc] = useState('');
+  const [groupUnlimited, setGroupUnlimited] = useState(false);
+  const [groupDailyMin, setGroupDailyMin] = useState(45);
+  const [groupItems, setGroupItems] = useState([]);
+  const [groupItemInput, setGroupItemInput] = useState('');
+  const [groupItemDisplayInput, setGroupItemDisplayInput] = useState('');
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [groupFormError, setGroupFormError] = useState('');
+
   const [busyKey, setBusyKey] = useState(null);
   const [banner, setBanner] = useState(null);
 
@@ -80,13 +101,138 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
   const customDomains = activeChild.customDomains || [];
 
+  const loadAppGroups = useCallback(async () => {
+    setGroupsLoading(true);
+    try {
+      const [groupsRes, usageRes] = await Promise.all([
+        apiClient.listAppGroups(activeChild.id),
+        apiClient.getAppGroupsUsage(activeChild.id).catch(() => ({ groups: [] })),
+      ]);
+      setAppGroups(Array.isArray(groupsRes?.groups) ? groupsRes.groups : []);
+      const usageMap = {};
+      for (const entry of usageRes?.groups || []) {
+        usageMap[entry.groupId] = entry;
+      }
+      setGroupUsageById(usageMap);
+    } catch (err) {
+      setBanner({ type: 'error', text: err.message || 'Không tải được nhóm ngân sách ứng dụng.' });
+    } finally {
+      setGroupsLoading(false);
+    }
+  }, [activeChild.id]);
+
   useEffect(() => {
     setBanner(null);
     setSearchQuery('');
     setShowAddApp(false);
     setFormError('');
     setDomainInput('');
-  }, [activeChild.id]);
+    setShowGroupForm(false);
+    setEditingGroupId(null);
+    setGroupFormError('');
+    loadAppGroups();
+  }, [activeChild.id, loadAppGroups]);
+
+  const openCreateGroupForm = () => {
+    setEditingGroupId(null);
+    setGroupName('');
+    setGroupDesc('');
+    setGroupUnlimited(false);
+    setGroupDailyMin(45);
+    setGroupItems([]);
+    setGroupItemInput('');
+    setGroupItemDisplayInput('');
+    setGroupFormError('');
+    setShowGroupForm(true);
+  };
+
+  const openEditGroupForm = (group) => {
+    setEditingGroupId(group.id);
+    setGroupName(group.name);
+    setGroupDesc(group.description || '');
+    setGroupUnlimited(group.dailyLimitMin == null);
+    setGroupDailyMin(group.dailyLimitMin ?? 45);
+    setGroupItems(
+      (group.items || []).map((it) => ({
+        appIdentifier: it.appIdentifier,
+        displayName: it.displayName || '',
+      }))
+    );
+    setGroupItemInput('');
+    setGroupItemDisplayInput('');
+    setGroupFormError('');
+    setShowGroupForm(true);
+  };
+
+  const handleAddGroupItemChip = () => {
+    const clean = groupItemInput.trim().toLowerCase();
+    if (!clean) return;
+    if (/[\x00-\x1f/\\]|\/\//.test(clean)) {
+      setGroupFormError('Chỉ nhập tên tệp tiến trình (VD: steam.exe) hoặc mã SHA-256 64 ký tự.');
+      return;
+    }
+    if (groupItems.some((it) => it.appIdentifier === clean)) {
+      setGroupFormError(`Ứng dụng "${clean}" đã có trong danh sách nhóm.`);
+      return;
+    }
+    setGroupFormError('');
+    setGroupItems((prev) => [
+      ...prev,
+      { appIdentifier: clean, displayName: groupItemDisplayInput.trim() || '' },
+    ]);
+    setGroupItemInput('');
+    setGroupItemDisplayInput('');
+  };
+
+  const handleSaveAppGroup = async (e) => {
+    e.preventDefault();
+    setGroupFormError('');
+    setSavingGroup(true);
+    try {
+      const payload = {
+        name: groupName.trim(),
+        description: groupDesc.trim() || null,
+        dailyLimitMin: groupUnlimited ? null : Number(groupDailyMin),
+        items: groupItems.map((it) => ({
+          appIdentifier: it.appIdentifier,
+          displayName: it.displayName || null,
+        })),
+      };
+      if (editingGroupId) {
+        await apiClient.updateAppGroup(activeChild.id, editingGroupId, payload);
+        setBanner({ type: 'success', text: `Đã cập nhật nhóm "${payload.name}".` });
+      } else {
+        await apiClient.createAppGroup(activeChild.id, payload);
+        setBanner({ type: 'success', text: `Đã tạo nhóm ngân sách "${payload.name}".` });
+      }
+      setShowGroupForm(false);
+      setEditingGroupId(null);
+      await loadAppGroups();
+    } catch (err) {
+      setGroupFormError(err.message || 'Không lưu được nhóm ngân sách.');
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleArchiveOrDeleteGroup = async (group, archive) => {
+    setBusyKey(`grp-${archive ? 'arch' : 'del'}-${group.id}`);
+    setBanner(null);
+    try {
+      await apiClient.deleteAppGroup(activeChild.id, group.id, { archive });
+      setBanner({
+        type: 'success',
+        text: archive
+          ? `Đã lưu trữ nhóm "${group.name}" và giải phóng các ứng dụng trong nhóm.`
+          : `Đã xóa nhóm "${group.name}".`,
+      });
+      await loadAppGroups();
+    } catch (err) {
+      setBanner({ type: 'error', text: err.message || 'Không thực hiện được thao tác trên nhóm.' });
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const filteredApps = activeChild.apps.filter((app) => {
     const q = searchQuery.trim().toLowerCase();
@@ -264,13 +410,13 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
     <div className="space-y-5">
       <ActivePolicyBanner activeChild={activeChild} activeDevice={activeDevice} />
 
-      {/* 2 Clean Sub-Tabs Switcher: Ứng dụng | Trang web */}
+      {/* 3 Clean Sub-Tabs Switcher: Ứng dụng | Nhóm ngân sách | Trang web */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1.5 rounded-2xl bg-white border-2 border-amber-200 shadow-2xs">
+        <div className="inline-flex flex-wrap p-1.5 rounded-2xl bg-white border-2 border-amber-200 shadow-2xs gap-1">
           <button
             type="button"
             onClick={() => setSubTab('apps')}
-            className={`inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-black transition-all ${
+            className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'apps'
                 ? 'bg-sky-500 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -282,8 +428,21 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
           <button
             type="button"
+            onClick={() => setSubTab('groups')}
+            className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
+              subTab === 'groups'
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>Nhóm ngân sách ({appGroups.length})</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSubTab('web')}
-            className={`inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-black transition-all ${
+            className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'web'
                 ? 'bg-emerald-500 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -539,7 +698,400 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
         </section>
       )}
 
-      {/* SUB-TAB 2: TRANG WEB */}
+      {/* SUB-TAB 2: NHÓM NGÂN SÁCH (F1 App Group Budgets) */}
+      {subTab === 'groups' && (
+        <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-slate-900">
+                Nhóm ngân sách ứng dụng của {activeChild.name}
+              </h2>
+              <p className="text-xs font-semibold text-slate-500 mt-0.5">
+                Cấp hạn mức riêng cho từng nhóm ứng dụng (VD: Game 45p/ngày, Học tập không giới hạn).
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={loadAppGroups}
+                disabled={groupsLoading}
+                title="Làm mới mức sử dụng"
+                className="p-2 rounded-2xl border border-slate-200 text-slate-500 hover:text-amber-700 hover:bg-amber-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${groupsLoading ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={openCreateGroupForm}
+                className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 border-amber-700 text-white text-xs sm:text-sm"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tạo nhóm mới</span>
+              </button>
+            </div>
+          </div>
+
+          {showGroupForm && (
+            <form
+              onSubmit={handleSaveAppGroup}
+              className="rounded-2xl border-2 border-amber-300 bg-amber-50/50 p-4 sm:p-5 space-y-4 animate-pop-in"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-slate-900">
+                  {editingGroupId ? 'Chỉnh sửa nhóm ngân sách' : 'Tạo nhóm ngân sách mới'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGroupForm(false);
+                    setEditingGroupId(null);
+                  }}
+                  className="p-1 rounded-lg text-slate-400 hover:bg-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    Tên nhóm
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder="VD: Nhóm Trò chơi"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                    Mô tả ngắn (không bắt buộc)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={255}
+                    value={groupDesc}
+                    onChange={(e) => setGroupDesc(e.target.value)}
+                    placeholder="VD: Các game trên máy tính"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-white border border-amber-200 px-4 py-3">
+                <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={groupUnlimited}
+                    onChange={(e) => setGroupUnlimited(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Không giới hạn thời gian mỗi ngày</span>
+                </label>
+
+                {!groupUnlimited && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-extrabold text-slate-600">
+                      Hạn mức/ngày:
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={5}
+                      max={720}
+                      value={groupDailyMin}
+                      onChange={(e) => setGroupDailyMin(e.target.value)}
+                      className="w-24 rounded-xl border-2 border-amber-200 px-3 py-1.5 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                    <span className="text-xs font-bold text-slate-500">phút (5–720)</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Group Items Editor */}
+              <div className="space-y-2">
+                <label className="block text-xs font-extrabold text-slate-700">
+                  Ứng dụng trong nhóm (tên tiến trình .exe hoặc mã SHA-256)
+                </label>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={groupItemInput}
+                    onChange={(e) => setGroupItemInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddGroupItemChip();
+                      }
+                    }}
+                    placeholder="VD: steam.exe hoặc mã SHA-256"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                  <input
+                    type="text"
+                    value={groupItemDisplayInput}
+                    onChange={(e) => setGroupItemDisplayInput(e.target.value)}
+                    placeholder="Tên hiển thị (VD: Steam)"
+                    className="sm:w-44 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddGroupItemChip}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold shrink-0"
+                  >
+                    + Thêm vào nhóm
+                  </button>
+                </div>
+
+                {activeChild.apps.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] font-bold text-slate-500">Chọn nhanh:</span>
+                    {activeChild.apps.slice(0, 6).map((app) => {
+                      const proc = app.processName.toLowerCase();
+                      const alreadyAdded = groupItems.some((it) => it.appIdentifier === proc);
+                      return (
+                        <button
+                          key={app.id}
+                          type="button"
+                          disabled={alreadyAdded}
+                          onClick={() =>
+                            setGroupItems((prev) => [
+                              ...prev,
+                              { appIdentifier: proc, displayName: app.name },
+                            ])
+                          }
+                          className="px-2.5 py-1 rounded-full text-[11px] font-bold border bg-white hover:bg-amber-100 border-amber-200 text-slate-700 disabled:opacity-40"
+                        >
+                          + {app.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {groupItems.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {groupItems.map((it) => (
+                      <span
+                        key={it.appIdentifier}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-amber-300 text-xs font-bold text-slate-800"
+                      >
+                        <span>{it.displayName || it.appIdentifier}</span>
+                        {it.displayName && (
+                          <code className="font-mono text-[10px] text-slate-400">
+                            ({it.appIdentifier.slice(0, 16)})
+                          </code>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGroupItems((prev) =>
+                              prev.filter((x) => x.appIdentifier !== it.appIdentifier)
+                            )
+                          }
+                          className="text-slate-400 hover:text-rose-600"
+                          aria-label={`Bỏ ${it.appIdentifier}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {groupFormError && (
+                <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {groupFormError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGroupForm(false);
+                    setEditingGroupId(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingGroup}
+                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-amber-500 hover:bg-amber-600 border-amber-700 disabled:opacity-60 text-white text-xs sm:text-sm"
+                >
+                  {savingGroup && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{editingGroupId ? 'Cập nhật nhóm' : 'Lưu nhóm'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {groupsLoading && appGroups.length === 0 ? (
+            <div className="py-8 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+              <span>Đang tải nhóm ngân sách...</span>
+            </div>
+          ) : appGroups.length === 0 ? (
+            <p className="py-8 text-center text-sm font-semibold text-slate-500">
+              Chưa có nhóm ngân sách nào. Bấm &ldquo;+ Tạo nhóm mới&rdquo; để đặt hạn mức riêng cho từng nhóm ứng dụng.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {appGroups.map((group) => {
+                const usage = groupUsageById[group.id];
+                const usedMin = Math.round(Number(usage?.usedMin ?? 0));
+                const isUnlimited = group.dailyLimitMin == null;
+                const pct = isUnlimited
+                  ? 0
+                  : Math.min(100, Math.round((usedMin / Math.max(1, group.dailyLimitMin)) * 100));
+                const exceeded = Boolean(usage?.exceeded);
+
+                return (
+                  <div
+                    key={group.id}
+                    className={`rounded-2xl border-2 p-4 space-y-3 transition-colors ${
+                      exceeded
+                        ? 'bg-rose-50/50 border-rose-200'
+                        : isUnlimited
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : 'bg-[#FFFDF7] border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                            {group.name}
+                          </h3>
+                          {isUnlimited ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[11px] font-black">
+                              <InfinityIcon className="w-3 h-3" />
+                              Không giới hạn
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                                exceeded
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : 'bg-amber-100 text-amber-950'
+                              }`}
+                            >
+                              {group.dailyLimitMin} phút/ngày
+                            </span>
+                          )}
+                        </div>
+                        {group.description && (
+                          <p className="text-xs font-semibold text-slate-500 mt-0.5">
+                            {group.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditGroupForm(group)}
+                          title="Sửa nhóm"
+                          className="p-1.5 rounded-xl text-slate-400 hover:text-sky-700 hover:bg-white"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === `grp-arch-${group.id}`}
+                          onClick={() => handleArchiveOrDeleteGroup(group, true)}
+                          title="Lưu trữ nhóm (giải phóng ứng dụng)"
+                          className="p-1.5 rounded-xl text-slate-400 hover:text-amber-700 hover:bg-white disabled:opacity-40"
+                        >
+                          <Archive className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyKey === `grp-del-${group.id}`}
+                          onClick={() => handleArchiveOrDeleteGroup(group, false)}
+                          title="Xóa nhóm"
+                          className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-white disabled:opacity-40"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Live Daily Usage Bar */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span className="text-slate-600">
+                          Hôm nay: <strong className="text-slate-900">{usedMin} phút</strong>
+                          {!isUnlimited && ` / ${group.dailyLimitMin} phút`}
+                        </span>
+                        <span
+                          className={
+                            exceeded
+                              ? 'text-rose-700'
+                              : isUnlimited
+                                ? 'text-emerald-700'
+                                : 'text-sky-700'
+                          }
+                        >
+                          {isUnlimited
+                            ? 'Thoải mái'
+                            : exceeded
+                              ? 'Đã hết ngân sách'
+                              : `Còn ${Math.max(0, Math.round(usage?.remainingMin ?? group.dailyLimitMin - usedMin))}p`}
+                        </span>
+                      </div>
+                      {!isUnlimited && (
+                        <div className="w-full h-2.5 bg-amber-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${
+                              exceeded
+                                ? 'bg-rose-500'
+                                : pct >= 80
+                                  ? 'bg-amber-500'
+                                  : 'bg-sky-500'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Assigned Apps Chips */}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {group.items.length === 0 ? (
+                        <span className="text-[11px] font-semibold text-slate-400">
+                          Chưa gán ứng dụng nào.
+                        </span>
+                      ) : (
+                        group.items.map((it) => (
+                          <span
+                            key={it.id || it.appIdentifier}
+                            className="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-700"
+                          >
+                            {it.displayName || it.appIdentifier}
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SUB-TAB 3: TRANG WEB */}
       {subTab === 'web' && (
         <div className="space-y-5">
           {/* 1. Clean SafeSearch Toggle Row */}

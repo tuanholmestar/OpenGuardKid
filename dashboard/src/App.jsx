@@ -266,13 +266,17 @@ export default function App() {
     });
   };
 
-  if (isChildView && activeChild) {
+  const isRealChildViewAccount = authSession?.role === "child-view";
+
+  if ((isRealChildViewAccount || isChildView) && activeChild) {
     return (
       <ChildView
         activeChild={activeChild}
         activeDevice={activeDevice}
         auditLogs={state.auditLogs}
-        onBackToParent={() => setIsChildView(false)}
+        isChildAccount={isRealChildViewAccount}
+        onBackToParent={isRealChildViewAccount ? null : () => setIsChildView(false)}
+        onLogout={handleLogout}
         onStateChange={applyDashboardState}
       />
     );

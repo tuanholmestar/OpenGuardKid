@@ -1,16 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   BarChart3,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Copy,
   Home,
+  KeyRound,
   Laptop,
+  Loader2,
   LogOut,
   Menu,
   Plus,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Users,
@@ -87,7 +92,114 @@ export default function Layout({
   const [pairingFeedback, setPairingFeedback] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
+  // F5 TOTP 2FA Modal state
+  const [totpModalOpen, setTotpModalOpen] = useState(false);
+  const [totpStatus, setTotpStatus] = useState({
+    enabled: Boolean(authUser?.totpEnabled),
+    recoveryCodesRemaining: 0,
+  });
+  const [totpLoading, setTotpLoading] = useState(false);
+  const [totpError, setTotpError] = useState('');
+  const [totpNotice, setTotpNotice] = useState('');
+  const [enrollData, setEnrollData] = useState(null); // { secret, otpauthUri }
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [copiedUri, setCopiedUri] = useState(false);
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+  const [showDisableForm, setShowDisableForm] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+
   const isMockMode = apiClient.isMockMode;
+
+  const openTotpModal = async () => {
+    setTotpModalOpen(true);
+    setTotpError('');
+    setTotpNotice('');
+    setEnrollData(null);
+    setTotpVerifyCode('');
+    setRecoveryCodes([]);
+    setShowDisableForm(false);
+    setDisablePassword('');
+    setDisableCode('');
+    setTotpLoading(true);
+    try {
+      const statusRes = await apiClient.getTotpStatus();
+      setTotpStatus(statusRes);
+    } catch (err) {
+      setTotpError(err.message || 'Không tải được trạng thái 2FA.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleStartEnrollTotp = async () => {
+    setTotpError('');
+    setTotpNotice('');
+    setTotpLoading(true);
+    try {
+      const res = await apiClient.enrollTotp();
+      setEnrollData(res);
+      setTotpVerifyCode('');
+    } catch (err) {
+      setTotpError(err.message || 'Không khởi tạo được mã 2FA.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleVerifyTotp = async (e) => {
+    e.preventDefault();
+    setTotpError('');
+    setTotpNotice('');
+    setTotpLoading(true);
+    try {
+      const res = await apiClient.verifyTotpEnrollment(totpVerifyCode);
+      setRecoveryCodes(res.recoveryCodes || []);
+      setTotpStatus({
+        enabled: Boolean(res.enabled),
+        recoveryCodesRemaining: (res.recoveryCodes || []).length,
+      });
+      setEnrollData(null);
+      setTotpVerifyCode('');
+      setTotpNotice('Đã kích hoạt bảo mật 2 lớp (TOTP 2FA) thành công!');
+    } catch (err) {
+      setTotpError(err.message || 'Mã xác thực 6 số không đúng.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleDisableTotp = async (e) => {
+    e.preventDefault();
+    setTotpError('');
+    setTotpNotice('');
+    setTotpLoading(true);
+    try {
+      await apiClient.disableTotp({ password: disablePassword, code: disableCode });
+      setTotpStatus({ enabled: false, recoveryCodesRemaining: 0 });
+      setShowDisableForm(false);
+      setDisablePassword('');
+      setDisableCode('');
+      setRecoveryCodes([]);
+      setTotpNotice('Đã tắt bảo mật 2 lớp (2FA).');
+    } catch (err) {
+      setTotpError(err.message || 'Không thể tắt 2FA. Kiểm tra lại mật khẩu và mã xác thực.');
+    } finally {
+      setTotpLoading(false);
+    }
+  };
+
+  const handleCopyText = async (text, setter) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setter(true);
+      setTimeout(() => setter(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   useEffect(() => {
     if (pairingModal?.open) {
@@ -309,6 +421,32 @@ export default function Layout({
               <span>Thoát</span>
             </button>
           </div>
+
+          {/* Compact 2FA Security Button */}
+          {authUser?.role !== 'child-view' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                openTotpModal();
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white hover:bg-sky-50 border border-sky-200/90 text-xs font-extrabold text-slate-800 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-sky-600" />
+                <span>🔐 Bảo mật 2FA</span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                  totpStatus.enabled
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {totpStatus.enabled ? 'Đang bật' : 'Tắt'}
+              </span>
+            </button>
+          )}
 
           {/* Tiny Unobtrusive Mode & Policy Version Pill */}
           <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-white/80 border border-slate-200/80 text-[11px] font-bold text-slate-500">
@@ -583,6 +721,255 @@ export default function Layout({
                   }`}
                 >
                   {pairingFeedback.text}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clean TOTP 2FA Security Modal */}
+      {totpModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="totp-modal-title"
+        >
+          <div className="bg-white border-2 border-sky-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
+            <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-2xl bg-sky-500 text-white flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <div>
+                  <h3 id="totp-modal-title" className="text-base font-black text-slate-900">
+                    Bảo mật 2 lớp (TOTP 2FA)
+                  </h3>
+                  <p className="text-[11px] font-bold text-sky-800">
+                    Google Authenticator · Authy · chuẩn RFC 6238
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTotpModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-500 hover:bg-white"
+                aria-label="Đóng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 max-h-[78vh] overflow-y-auto">
+              {totpNotice && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-bold text-emerald-950 flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{totpNotice}</span>
+                </div>
+              )}
+
+              {totpError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-900 flex items-center gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{totpError}</span>
+                </div>
+              )}
+
+              {/* One-Time Recovery Codes Banner (shown right after Verify) */}
+              {recoveryCodes.length > 0 && (
+                <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/80 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-amber-950">
+                      8 mã dự phòng (chỉ hiển thị 1 lần!)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(recoveryCodes.join('\n'), setCopiedRecovery)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-amber-300 text-[11px] font-extrabold text-amber-950 hover:bg-amber-100"
+                    >
+                      {copiedRecovery ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedRecovery ? 'Đã chép' : 'Sao chép tất cả'}</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {recoveryCodes.map((code) => (
+                      <code
+                        key={code}
+                        className="rounded-xl bg-white border border-amber-200 px-2.5 py-1.5 text-center font-mono text-xs font-black text-slate-900"
+                      >
+                        {code}
+                      </code>
+                    ))}
+                  </div>
+                  <p className="text-[11px] font-bold text-amber-900">
+                    Lưu các mã này ở nơi an toàn để đăng nhập nếu bạn mất điện thoại.
+                  </p>
+                </div>
+              )}
+
+              {totpLoading && !enrollData && recoveryCodes.length === 0 ? (
+                <div className="py-6 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                  <span>Đang kiểm tra trạng thái 2FA...</span>
+                </div>
+              ) : totpStatus.enabled ? (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-black text-emerald-950">
+                        Bảo mật 2 lớp đang bật
+                      </p>
+                      <p className="text-xs font-bold text-emerald-800 mt-0.5">
+                        Còn {totpStatus.recoveryCodesRemaining} mã dự phòng chưa sử dụng.
+                      </p>
+                    </div>
+                    <ShieldCheck className="w-7 h-7 text-emerald-600 shrink-0" />
+                  </div>
+
+                  {!showDisableForm ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDisableForm(true);
+                        setTotpError('');
+                      }}
+                      className="w-full py-2.5 px-4 rounded-2xl border border-rose-200 bg-rose-50/60 hover:bg-rose-100 text-rose-800 text-xs sm:text-sm font-extrabold transition-colors"
+                    >
+                      Tắt xác thực 2 bước
+                    </button>
+                  ) : (
+                    <form onSubmit={handleDisableTotp} className="rounded-2xl border-2 border-rose-200 bg-rose-50/40 p-4 space-y-3 animate-pop-in">
+                      <p className="text-xs font-extrabold text-rose-900">
+                        Xác nhận tắt 2FA (cần mật khẩu hiện tại và mã TOTP hoặc mã dự phòng):
+                      </p>
+                      <input
+                        type="password"
+                        required
+                        value={disablePassword}
+                        onChange={(e) => setDisablePassword(e.target.value)}
+                        placeholder="Mật khẩu hiện tại"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-rose-400"
+                      />
+                      <input
+                        type="text"
+                        required
+                        maxLength={32}
+                        value={disableCode}
+                        onChange={(e) => setDisableCode(e.target.value)}
+                        placeholder="Mã 6 số hoặc mã dự phòng (XXXX-XXXX)"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-rose-400"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowDisableForm(false)}
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={totpLoading}
+                          className="btn-toy inline-flex items-center gap-1.5 px-4 py-1.5 bg-rose-500 hover:bg-rose-600 border-rose-700 disabled:opacity-60 text-white text-xs"
+                        >
+                          {totpLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Xác nhận tắt</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              ) : enrollData ? (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-3">
+                    <p className="text-xs font-extrabold text-slate-800">
+                      Bước 1: Thêm khóa thiết lập sau vào ứng dụng Authenticator:
+                    </p>
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 rounded-xl bg-white border border-sky-200 px-3 py-2 font-mono text-xs font-black text-slate-900 break-all">
+                          {enrollData.secret}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(enrollData.secret, setCopiedSecret)}
+                          className="px-2.5 py-2 rounded-xl bg-white border border-sky-200 text-xs font-extrabold text-sky-800 hover:bg-sky-100 shrink-0"
+                        >
+                          {copiedSecret ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={enrollData.otpauthUri}
+                          aria-label="Đường dẫn otpauth"
+                          className="flex-1 rounded-xl bg-white border border-slate-200 px-3 py-1.5 font-mono text-[11px] text-slate-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(enrollData.otpauthUri, setCopiedUri)}
+                          className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-extrabold text-slate-700 hover:bg-slate-50 shrink-0"
+                        >
+                          {copiedUri ? 'Đã chép URI' : 'Chép URI'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleVerifyTotp} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-extrabold text-slate-700 mb-1">
+                        Bước 2: Nhập mã 6 chữ số từ ứng dụng xác thực
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        required
+                        value={totpVerifyCode}
+                        onChange={(e) => setTotpVerifyCode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="123456"
+                        className="w-full rounded-2xl border-2 border-slate-200 px-4 py-2.5 text-sm font-mono font-black tracking-widest focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={totpLoading}
+                      className="w-full btn-toy inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-60 text-white text-sm"
+                    >
+                      {totpLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>Xác nhận kích hoạt 2FA</span>
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <p className="text-xs sm:text-sm font-semibold text-slate-600">
+                    Thêm lớp bảo vệ bằng mã 6 chữ số mỗi khi đăng nhập tài khoản phụ huynh. Bạn sẽ nhận 8 mã dự phòng dùng 1 lần.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={totpLoading}
+                    onClick={handleStartEnrollTotp}
+                    className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-sm"
+                  >
+                    {totpLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <KeyRound className="w-4 h-4" />
+                    )}
+                    <span>Bắt đầu thiết lập 2FA</span>
+                  </button>
                 </div>
               )}
             </div>

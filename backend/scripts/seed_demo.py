@@ -366,6 +366,17 @@ def check_alembic_stamp_needed(database_url: Optional[str] = None) -> str:
             {"name_encrypted", "age_encrypted"}.issubset(child_cols)
             and {"old_value_encrypted", "new_value_encrypted"}.issubset(audit_cols)
         )
+        has_login_rate_limits = "login_rate_limits" in tables
+        has_event_enc = {"subject_encrypted", "subject_blind_index"}.issubset(event_cols)
+        has_wipe_completed = "data_wipe_completed_at" in dev_cols
+        has_wave2 = (
+            {"app_groups", "app_group_items", "reward_tasks"}.issubset(tables)
+            and {
+                "totp_enabled",
+                "totp_recovery_codes_hash_json",
+                "totp_last_used_step",
+            }.issubset(parent_cols)
+        )
 
         if not has_sessions:
             return "cc9bccfd30da"
@@ -383,6 +394,14 @@ def check_alembic_stamp_needed(database_url: Optional[str] = None) -> str:
             return "g1h2i3j4k5l6"
         if not has_aes_gcm:
             return "h2i3j4k5l6m7"
+        if not has_login_rate_limits:
+            return "i9k2l3m4n5o6_add_aes_gcm_encrypted_columns"
+        if not has_event_enc:
+            return "j0k1l2m3n4o5_add_login_rate_limits"
+        if not has_wipe_completed:
+            return "k2l3m4n5o6p7_relax_event_subject_nullable"
+        if not has_wave2:
+            return "l3m4n5o6p7q8"
         return "head"
     finally:
         eng.dispose()

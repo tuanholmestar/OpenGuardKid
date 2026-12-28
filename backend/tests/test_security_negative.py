@@ -761,12 +761,16 @@ class TestCSRFAndOriginEnforcement:
             )
 
             # (a) Static dependency tree audit:
-            # POST /auth/logout uses require_csrf_allow_child_view (Origin + CSRF without blocking child-view logout);
+            # POST /auth/logout and POST /children/{child_id}/reward-tasks/{task_id}/submit
+            # use require_csrf_allow_child_view (Origin + CSRF without blocking scoped child-view);
             # all other mutating parent routes must depend on require_csrf.
             dep_calls = self._collect_dependant_calls(dependant)
-            if (method, route_path) == ("POST", "/auth/logout"):
+            if (method, route_path) in {
+                ("POST", "/auth/logout"),
+                ("POST", "/children/{child_id}/reward-tasks/{task_id}/submit"),
+            }:
                 assert require_csrf_allow_child_view in dep_calls, (
-                    "POST /auth/logout must depend on require_csrf_allow_child_view!"
+                    f"{method} {route_path} must depend on require_csrf_allow_child_view!"
                 )
             else:
                 assert require_csrf in dep_calls, (

@@ -39,9 +39,13 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 | Method | Endpoint | Auth | Description | Status |
 |--------|----------|------|-------------|--------|
 | POST | `/auth/register` | None | Register parent account | ✅ |
-| POST | `/auth/login` | None | Login, set session cookie | ✅ |
+| POST | `/auth/login` | None | Login, set session cookie (supports TOTP / recovery code) | ✅ |
 | POST | `/auth/logout` | Cookie | Logout, clear session | ✅ |
 | GET | `/auth/me` | Cookie | Get current user session | ✅ |
+| GET | `/auth/2fa/status` | Cookie | Get current user's 2FA enabled flag & remaining recovery codes | ✅ |
+| POST | `/auth/2fa/enroll` | Cookie (parent/admin) | Start RFC 6238 TOTP enrollment (generates encrypted secret) | ✅ |
+| POST | `/auth/2fa/verify` | Cookie (parent/admin) | Verify TOTP code, enable 2FA, issue 8 single-use recovery codes | ✅ |
+| POST | `/auth/2fa/disable` | Cookie (parent/admin) | Disable 2FA (requires current password + valid TOTP or recovery code) | ✅ |
 
 #### POST `/auth/register`
 
@@ -74,15 +78,72 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 ```json
 {
   "email": "string",
-  "password": "string"
+  "password": "string",
+  "totp_code": "string? (6-digit RFC 6238 TOTP code or XXXX-XXXX recovery code when 2FA is enabled)"
 }
 ```
 
-**Response 200:** Same as register
+**Response 200:** Same as register (with `user.totp_enabled`)
 
 **Cookies Set:** `ogk_session` (HttpOnly), `ogk_csrf` (NOT HttpOnly)
 
-**Errors:** 401 (invalid credentials), 429 (locked 15min after 5 fails), 403 (invalid origin)
+**Errors:** 401 (invalid credentials, missing/invalid/replayed TOTP code, or already-used recovery code — all count toward login lockout), 429 (locked 15min after 5 fails), 403 (invalid origin)
+
+#### POST `/auth/2fa/enroll`
+
+**Requires:** `ogk_session` (`parent` or `admin`), `X-CSRF-Token`, valid `Origin`
+
+Generates a 160-bit Base32 RFC 6238 TOTP secret, encrypts it at rest via `encrypt_sensitive()` into `parents.totp_secret_encrypted`, and keeps `totp_enabled = false` until verified.
+
+**Response 200:**
+```json
+{
+  "secret": "BASE32SECRET",
+  "otpauth_uri": "otpauth://totp/OpenGuard%20Kids:parent@example.com?secret=...&issuer=OpenGuard+Kids&algorithm=SHA1&digits=6&period=30"
+}
+```
+
+**Errors:** 401, 403 (CSRF/origin/child-view), 409 (2FA already enabled)
+
+#### POST `/auth/2fa/verify`
+
+**Requires:** `ogk_session` (`parent` or `admin`), `X-CSRF-Token`, valid `Origin`
+
+**Request:** `{ "code": "123456" }`
+
+Verifies the 6-digit TOTP code (±1 30s step window), sets `totp_enabled = true`, records `totp_last_used_step` (anti-replay), generates 8 single-use `XXXX-XXXX` recovery codes (storing ONLY HMAC-SHA256 hashes keyed with `PAIRING_PEPPER`), logs `AuditLog(action="totp_enabled")`, and returns the plaintext recovery codes **ONCE**.
+
+**Response 200:**
+```json
+{
+  "enabled": true,
+  "recovery_codes": ["ABCD-EFGH", "... (8 codes)"]
+}
+```
+
+**Errors:** 401 (invalid TOTP code), 403, 409 (already enabled), 422 (enrollment not started)
+
+#### POST `/auth/2fa/disable`
+
+**Requires:** `ogk_session` (`parent` or `admin`), `X-CSRF-Token`, valid `Origin`
+
+**Request:** `{ "password": "string", "code": "123456 | XXXX-XXXX" }`
+
+Requires BOTH valid current password AND valid TOTP or recovery code. Clears `totp_enabled`, `totp_secret_encrypted`, `totp_recovery_codes_hash_json`, and `totp_last_used_step`, and logs `AuditLog(action="totp_disabled")`.
+
+**Response 200:** `{ "enabled": false }`
+
+**Errors:** 401 (invalid password or code), 403, 409 (2FA not enabled)
+
+#### GET `/auth/2fa/status`
+
+**Response 200:**
+```json
+{
+  "enabled": "boolean",
+  "recovery_codes_remaining": "number"
+}
+```
 
 #### POST `/auth/logout`
 
@@ -117,6 +178,9 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 | GET | `/children/{child_id}` | Cookie | Get child details | ✅ |
 | PATCH | `/children/{child_id}` | Cookie | Update child | ✅ |
 | DELETE | `/children/{child_id}` | Cookie | Delete child | ✅ |
+| POST | `/children/{child_id}/child-view` | Cookie (parent) | Provision delegated read-only child-view account | ✅ |
+| GET | `/children/{child_id}/child-view` | Cookie (parent) | List child-view accounts bound to child | ✅ |
+| DELETE | `/children/{child_id}/child-view/{account_id}` | Cookie (parent) | Revoke child-view account & sessions immediately | ✅ |
 
 #### GET `/children`
 
@@ -178,11 +242,108 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 
 #### DELETE `/children/{child_id}`
 
-**Requires:** `X-CSRF-Token` header
+**Requires:** `X-CSRF-Token` header, `parent` role
 
-**Response 204** (cascades to devices, events, policies, etc.)
+**Response 204** (single atomic transaction: deactivates & deletes all sessions of linked `child-view` accounts, deletes devices so old device/refresh tokens are immediately rejected 401, cascades events/commands/access requests/pairing codes/policies, and writes an immutable `child_deleted` audit log)
 
-**Errors:** 401, 403 (CSRF), 404
+**Errors:** 401, 403 (CSRF / non-parent), 404
+
+#### POST `/children/{child_id}/child-view`
+
+**Requires:** `X-CSRF-Token` header, `parent` role, strict ownership of `child_id`
+
+**Request:**
+```json
+{
+  "email": "string (EmailStr)",
+  "password": "string (min 10 chars)",
+  "full_name": "string?"
+}
+```
+Any client-supplied `role` or `parent_id` field is ignored; the server enforces `role="child-view"`, `child_view_child_id=child.id`, `is_active=true`, and `consent_accepted_at=now`.
+
+**Response 201:**
+```json
+{
+  "id": "string",
+  "email": "string",
+  "full_name": "string",
+  "role": "child-view",
+  "child_id": "string",
+  "is_active": true,
+  "created_at": "ISO8601"
+}
+```
+
+**Errors:** 401, 403 (CSRF / non-parent), 404 (child not found or foreign), 409 (duplicate email), 422 (validation)
+
+#### GET `/children/{child_id}/child-view`
+
+**Requires:** `parent` role, strict ownership of `child_id`
+
+**Response 200:**
+```json
+{
+  "accounts": [
+    {
+      "id": "string",
+      "email": "string",
+      "full_name": "string",
+      "role": "child-view",
+      "child_id": "string",
+      "is_active": "boolean",
+      "created_at": "ISO8601"
+    }
+  ]
+}
+```
+Never returns `password_hash`.
+
+**Errors:** 401, 403 (non-parent), 404
+
+#### DELETE `/children/{child_id}/child-view/{account_id}`
+
+**Requires:** `X-CSRF-Token` header, `parent` role, strict ownership of `child_id`
+
+**Behavior:** Sets `is_active = false`, deletes all `sessions` rows for `account_id` immediately (old session cookie immediately returns 401), records `AuditLog(action="revoke_child_view")`, commits.
+
+**Response 200:**
+```json
+{ "revoked": true, "account_id": "string" }
+```
+
+**Errors:** 401, 403 (CSRF / non-parent), 404 (child or child-view account not found)
+
+---
+
+## Admin Operational Status
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| GET | `/admin/system-status` | Cookie (`admin` role) | Non-PII aggregate operational counts & retention scheduler status | ✅ |
+
+#### GET `/admin/system-status`
+
+**Requires:** Authenticated session with `role == "admin"` (`require_roles("admin")`). Returns `401` for anonymous, `403` for `parent` or `child-view`.
+
+**Response 200:**
+```json
+{
+  "parents_count": "number",
+  "children_count": "number",
+  "devices_count": "number",
+  "active_policies_count": "number",
+  "retention_scheduler_status": {
+    "running": "boolean",
+    "last_run_at": "ISO8601?",
+    "last_deleted_count": "number",
+    "interval_seconds": "number",
+    "retention_days": "number",
+    "last_error": "string?"
+  }
+}
+```
+Never returns emails, child names, events, or any PII.
 
 ---
 
@@ -216,6 +377,7 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
       "last_seen_at": "string?",
       "applied_policy_version": "number",
       "pending_data_wipe_at": "string?",
+      "data_wipe_completed_at": "string?",
       "created_at": "string",
       "updated_at": "string"
     }
@@ -272,10 +434,13 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 ```json
 {
   "child_id": "string",
-  "command": "lock | unlock | bonus_15m | pause_2h",
+  "command": "lock | unlock | bonus_15m | pause_2h | wipe_cache",
   "message": "string? (required for lock)"
 }
 ```
+
+- `pause_2h`: strictly capped at server `now + 2h` (never stacks or extends beyond 2 hours).
+- `wipe_cache`: sets `device.pending_data_wipe_at = now`, creates a pending `Command(command_type="wipe_cache")` with a unique ID, pushes over WebSocket if online (stays pending for offline delivery), and writes an `AuditLog`.
 
 **Response 200:**
 ```json
@@ -373,11 +538,13 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
   "policy_version": "number",
   "policy_updated": "boolean",
   "commands": [],
-  "server_time": "ISO8601"
+  "server_time": "ISO8601",
+  "pending_data_wipe_at": "ISO8601?",
+  "paused_until": "ISO8601?"
 }
 ```
 
-**Security:** Validates the Device Token (SHA-256 hash lookup), updates `last_seen_at`, and returns the latest active policy version. `policy_updated` is computed by the Backend by comparing the latest active version with the applied version recorded *before* this request — the `policy_version` claimed in the current request is stored as telemetry only and is not treated as proof that a policy was applied. Agent-reported `is_locked`/`lock_message`/`paused_until` are ignored (Parent-authoritative via device commands). No Origin/Referer or CSRF header is required: those protections apply to the Dashboard's cookie session, not to this Bearer-token endpoint.
+**Security:** Validates the Device Token (SHA-256 hash lookup), updates `last_seen_at`, auto-clears expired `paused_until` (`<= now`) to `null`, and returns the latest active policy version. `policy_updated` is computed by the Backend by comparing the latest active version with the applied version recorded *before* this request — the `policy_version` claimed in the current request is stored as telemetry only and is not treated as proof that a policy was applied. Agent-reported `is_locked`/`lock_message`/`paused_until` are ignored (Parent-authoritative via device commands). No Origin/Referer or CSRF header is required: those protections apply to the Dashboard's cookie session, not to this Bearer-token endpoint.
 
 **Errors:** 401 (invalid/missing token), 422 (validation failure — the request does not update device state)
 
@@ -429,6 +596,8 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 
 **Response 201:** Policy object (version = max existing version + 1, is_active = false)
 
+**Errors:** 401, 403 (CSRF), 404, 409 (`"Policy version conflict; please retry"` on concurrent version collision), 422
+
 #### PATCH `/children/{child_id}/policies/{policy_id}`
 
 **Requires:** `X-CSRF-Token` header
@@ -436,6 +605,8 @@ Routers are mounted at their own prefixes without a uniform `/api` prefix (e.g. 
 **Request:** Partial policy object (only provided fields updated)
 
 **Response 200:** New policy object (new version = max existing version + 1, is_active = false; activate it to make it the child's active policy)
+
+**Errors:** 401, 403 (CSRF), 404, 409 (`"Policy version conflict; please retry"` on concurrent version collision), 422
 
 #### POST `/children/{child_id}/policies/{policy_id}/activate`
 
@@ -493,6 +664,31 @@ The canonical policy JSON contains exactly 12 fields: `child_id`, `name`, `versi
 
 **Errors:** 401 (invalid/missing Device Token), 404 (no active policy for the device's child), verification failure (policy not applied; previous policy retained).
 
+#### GET `/api/agent/app-groups`
+
+**Auth:** `Authorization: Bearer <device_token>` (no browser Origin/CSRF check)
+
+Returns all active (non-archived) App Groups and their normalized `app_identifier` items for `device.child_id` so the Windows Agent can enforce per-group daily budgets locally.
+
+**Response 200:**
+```json
+{
+  "child_id": "string",
+  "groups": [
+    {
+      "id": "string",
+      "name": "string",
+      "daily_limit_min": "number | null (null = unlimited)",
+      "items": [
+        { "app_identifier": "steam.exe", "display_name": "Steam" }
+      ]
+    }
+  ]
+}
+```
+
+**Errors:** 401 (invalid/missing/revoked Device Token)
+
 ---
 
 ## Audit Logs
@@ -531,9 +727,12 @@ The canonical policy JSON contains exactly 12 fields: `child_id`, `name`, `versi
 }
 ```
 
-**Actions:** `register`, `child_created`, `child_deleted`, `delete_child_data`, `device_created`, `device_deleted`, `device_paired`, `device_revoked`, `device_command`, `policy_created`, `policy_updated`, `policy_activated`, `pairing_generated`, `pairing_verified`
+**Actions:** `register`, `child_created`, `child_deleted`, `delete_child_data`, `provision_child_view`, `revoke_child_view`, `device_created`, `device_deleted`, `device_paired`, `device_revoked`, `device_command`, `command_acknowledged`, `policy_created`, `policy_updated`, `policy_activated`, `pairing_generated`, `pairing_verified`
 
-**Security:** Sanitizes sensitive data (passwords, tokens), parent-only access, immutable (no DELETE/PATCH endpoints)
+**Security & Child-View Scoping:** Sanitizes sensitive data (passwords, tokens), immutable (no DELETE/PATCH endpoints), `page_size` capped at `<= 100`. When authenticated as `child-view`:
+- `GET /audit-logs` queries strictly `AuditLog.child_id == parent.child_view_child_id` (allowing transparency into actions taken by the owning parent on that child's profile). Passing a different `child_id` query param returns `403`.
+- `GET /audit-logs/{log_id}` returns `404` if the log does not belong to `parent.child_view_child_id` (sibling, other family, or parent-level logs).
+- `ip_address` is always redacted to `null`, and sensitive keys (`token`, `secret`, `password`, `hash`, `ip`, `key`) are recursively scrubbed from `old_value` and `new_value`.
 
 ---
 
@@ -692,7 +891,7 @@ Events without an `Idempotency-Key` are not idempotency-protected (content-hash 
     {
       "id": "string",
       "device_id": "string",
-      "command_type": "lock | unlock | bonus_15m | pause_2h",
+      "command_type": "lock | unlock | bonus_15m | pause_2h | wipe_cache",
       "status": "pending | acknowledged | expired | rejected",
       "parameters": "object",
       "issued_by": "string?",
@@ -713,6 +912,11 @@ Events without an `Idempotency-Key` are not idempotency-protected (content-hash 
 
 **Auth:** `Authorization: Bearer <device_token>`
 
+**Behavior:**
+- Idempotent for duplicate acknowledgements: if the command is already `"acknowledged"` and owned by the authenticating device, returns `200 OK` cleanly.
+- When `command_type == "wipe_cache"` is acknowledged, clears `device.pending_data_wipe_at = null` and sets `device.data_wipe_completed_at = now`.
+- Records an audit log with `child_id = device.child_id`.
+
 **Response 200:**
 ```json
 {
@@ -722,7 +926,7 @@ Events without an `Idempotency-Key` are not idempotency-protected (content-hash 
 }
 ```
 
-**Errors:** 401, 404 (command not found), 422 (not pending or expired)
+**Errors:** 401, 404 (command not found or owned by another device), 422 (expired or rejected)
 
 ---
 
@@ -740,6 +944,7 @@ Events without an `Idempotency-Key` are not idempotency-protected (content-hash 
 | GET | `/reports/device-status` | Cookie | Device status for all children | ✅ |
 | GET | `/reports/unlock-requests` | Cookie | Pending unlock / extra-time requests | ✅ |
 | GET | `/reports/audit-history` | Cookie | Audit history (alias to audit logs) | ✅ |
+| GET | `/reports/export/csv` | Cookie | Export child activity report as CSV (UTF-8 BOM, formula-safe) | ✅ |
 | POST | `/reports/retention/run` | Cookie | Run data retention (delete old events) | ✅ |
 | DELETE | `/reports/children/{child_id}/data` | Cookie | Delete all activity telemetry events for a specific child | ✅ |
 
@@ -764,6 +969,16 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 }
 ```
 
+#### GET `/reports/export/csv`
+
+**Query Params:** `child_id` (required), `days` (optional, default `7`, bounded `1..90`)
+
+**Auth:** Supports both owning `parent` (returns `404` for foreign children) and `child-view` (scoped to assigned child only; returns `403` for any other `child_id`).
+
+**Response 200:** `text/csv; charset=utf-8` with UTF-8 BOM (`\ufeff`), `Content-Disposition: attachment; filename="openguard-report-<child_id>.csv"`, and every cell neutralized via `sanitize_csv_cell()` against CSV formula/DDE injection.
+
+**Errors:** 401, 403 (child-view accessing wrong child), 404 (foreign/missing child), 422 (`days` outside `1..90`)
+
 #### DELETE `/reports/children/{child_id}/data`
 
 **Requires:** Authenticated parent `ogk_session` cookie + `X-CSRF-Token` header (double-submit `ogk_csrf` + `ALLOWED_ORIGINS` check) + strict `parent_id` ownership check on `child_id`.
@@ -776,7 +991,7 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 }
 ```
 
-**Behavior:** Deletes all `Event` rows belonging to `child_id`, records an immutable `AuditLog` entry (`action = "delete_child_data"`), and commits cleanly.
+**Behavior:** Deletes all `Event` rows belonging to `child_id`, sets `device.pending_data_wipe_at = now` on the child's devices, enqueues an idempotent pending `Command(command_type="wipe_cache")` for each active device (skipping if a pending non-expired `wipe_cache` command already exists), records an immutable `AuditLog` entry (`action = "delete_child_data"`), and commits cleanly.
 
 **Errors:** 401 (unauthenticated), 403 (missing/invalid CSRF token or invalid Origin), 404 (child not found or owned by another parent)
 
@@ -840,6 +1055,63 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 
 ---
 
+## App Group Budgets (F1)
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| POST | `/children/{child_id}/app-groups` | Cookie (parent) | Create app group with independent daily budget (`null` = unlimited, or `5..720` min) | ✅ |
+| GET | `/children/{child_id}/app-groups` | Cookie (parent or scoped `child-view`) | List app groups (`?include_archived=false`) | ✅ |
+| PATCH | `/children/{child_id}/app-groups/{group_id}` | Cookie (parent) | Update metadata, `daily_limit_min` (nullable for unlimited), archive state, or atomically replace `items` | ✅ |
+| DELETE | `/children/{child_id}/app-groups/{group_id}` | Cookie (parent) | Soft-archive (`?archive=true`, releasing items) or hard-delete | ✅ |
+| GET | `/children/{child_id}/app-groups/usage` | Cookie (parent or scoped `child-view`) | Today's independent daily usage per non-archived group | ✅ |
+
+**Uniqueness & Anti-Double-Count:**
+- `UNIQUE(child_id, name)` on `app_groups` (duplicate name returns `409 Conflict`).
+- `UNIQUE(child_id, app_identifier)` on `app_group_items` (assigning an app already belonging to another active group of the same child returns `409 Conflict`).
+- `app_identifier` is normalized to lowercase (bare process name like `steam.exe` or 64-hex SHA-256).
+
+#### GET `/children/{child_id}/app-groups/usage`
+
+**Response 200:**
+```json
+{
+  "child_id": "string",
+  "date": "YYYY-MM-DD",
+  "groups": [
+    {
+      "group_id": "string",
+      "name": "string",
+      "daily_limit_min": "number | null",
+      "used_min": "number",
+      "remaining_min": "number | null",
+      "exceeded": "boolean"
+    }
+  ]
+}
+```
+
+---
+
+## Reward Tasks (F1)
+
+| Method | Endpoint | Auth | Description | Status |
+|--------|----------|------|-------------|--------|
+| POST | `/children/{child_id}/reward-tasks` | Cookie (parent) | Create reward task (`reward_minutes`: `5..120`, server derives `parent_id`) | ✅ |
+| GET | `/children/{child_id}/reward-tasks` | Cookie (parent or scoped `child-view`) | List reward tasks ordered newest first | ✅ |
+| POST | `/children/{child_id}/reward-tasks/{task_id}/submit` | Cookie (scoped `child-view` or owning `parent`, `require_csrf_allow_child_view`) | Mark `assigned` task as `submitted` with optional `child_note` (ignores any client `reward_minutes`) | ✅ |
+| POST | `/children/{child_id}/reward-tasks/{task_id}/review` | Cookie (parent) | Approve or reject a `submitted` task (atomic conditional UPDATE, idempotent, 180m/day cap) | ✅ |
+
+#### POST `/children/{child_id}/reward-tasks/{task_id}/review`
+
+**Request:** `{ "decision": "approve" | "reject", "parent_note": "string?" }`
+
+**Invariants:**
+- Uses atomic conditional `UPDATE ... WHERE id=:id AND child_id=:child_id AND status='submitted' AND credited_at IS NULL`; returns `409 Conflict` if `rowcount == 0` (never double-credits).
+- Enforces max `180` minutes total `bonus_today_min` per UTC day (`422` if approving would exceed cap).
+- On approval: increments `child.bonus_today_min` (rolling over `bonus_date` on new UTC day), inserts an `override_granted` `Event` when active policy and device exist, logs `AuditLog(action="reward_task_approved")`, and commits atomically.
+
+---
+
 ## Version History
 
 | Version | Date | Changes |
@@ -850,3 +1122,5 @@ All report endpoints take `child_id` query param (except `/reports/device-status
 | 0.4 | 2026-12-07 | Devices, Pairing, Heartbeat, Policies, Audit Log (Checkpoint 8.2) |
 | 0.5 | 2026-12-19 | Events, Commands, Reports, Access Requests backend completion |
 | 0.6 | 2026-12-19 | Access Request device-identity enforcement; device-scoped event idempotency + unique index (revision e5f6a7b8c9d0) |
+| 0.7 | 2026-12-27 | Wave 1 (F3/F4/F5): child-view provisioning & revocation, `/admin/system-status`, scoped & redacted child-view audit logs, 90-day `RetentionScheduler`, atomic child deletion, `wipe_cache` command & idempotent ACK, `/reports/export/csv`, policy 409 conflict handling, `HeartbeatResponse.paused_until` auto-clear (revision l3m4n5o6p7q8) |
+| 0.8 | 2026-12-27 | Wave 2A (F1/F5): App Group Budgets (`/children/{child_id}/app-groups*`, `/api/agent/app-groups`), Reward Tasks (`/children/{child_id}/reward-tasks*` with atomic idempotent approval & 180m daily cap), RFC 6238 TOTP 2FA (`/auth/2fa/*` + login anti-replay & single-use HMAC recovery codes) (revision m4n5o6p7q8r9) |

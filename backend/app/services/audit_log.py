@@ -1,6 +1,7 @@
 """Audit log service for recording important actions."""
 
 import json
+import re
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 
@@ -43,7 +44,9 @@ def _sanitize_value(value: Any) -> Any:
         sensitive_keys = {
             "password", "password_hash", "confirm_password", "token", "token_hash",
             "device_token", "device_token_hash", "session_token", "csrf_token",
-            "code", "code_hash", "secret", "private_key", "hmac_signature"
+            "code", "code_hash", "secret", "private_key", "hmac_signature",
+            "totp_secret", "totp_secret_encrypted", "totp_code",
+            "recovery_codes", "totp_recovery_codes_hash_json", "otpauth_uri",
         }
         for k, v in value.items():
             if k.lower() not in sensitive_keys:
@@ -149,6 +152,68 @@ def get_audit_log_plaintext(log: AuditLog) -> tuple[Optional[str], Optional[str]
         log.new_value_encrypted, log.new_value, "new_value"
     )
     return old_plain, new_plain
+
+
+_CHILD_VIEW_SENSITIVE_SUBSTRINGS = ("token", "secret", "password", "hash", "key")
+
+
+def _is_sensitive_key_for_child_view(key: str) -> bool:
+    """Return True if a dict key should be redacted from child-view audit responses."""
+    lowered = key.lower()
+    if any(sub in lowered for sub in _CHILD_VIEW_SENSITIVE_SUBSTRINGS):
+        return True
+    parts = set(re.split(r"[^a-z0-9]+", lowered))
+    return "ip" in parts
+
+
+def redact_sensitive_for_child_view(value: Any) -> Any:
+    """Recursively scrub sensitive keys from audit log dicts for child-view responses."""
+    if isinstance(value, dict):
+        return {
+            k: redact_sensitive_for_child_view(v)
+            for k, v in value.items()
+            if not _is_sensitive_key_for_child_view(str(k))
+        }
+    if isinstance(value, list):
+        return [redact_sensitive_for_child_view(item) for item in value]
+    return value
+
+
+def get_audit_logs_for_child(
+    db: Session,
+    child_id: str,
+    filters: Optional[Dict] = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> tuple[List[AuditLog], int]:
+    """Get audit logs scoped strictly to a single child (used by child-view accounts)."""
+    query = select(AuditLog).where(AuditLog.child_id == child_id)
+    count_query = select(func.count(AuditLog.id)).where(AuditLog.child_id == child_id)
+
+    if filters:
+        if filters.get("action"):
+            query = query.where(AuditLog.action == filters["action"])
+            count_query = count_query.where(AuditLog.action == filters["action"])
+        if filters.get("target_type"):
+            query = query.where(AuditLog.target_type == filters["target_type"])
+            count_query = count_query.where(AuditLog.target_type == filters["target_type"])
+        if filters.get("target_id"):
+            query = query.where(AuditLog.target_id == filters["target_id"])
+            count_query = count_query.where(AuditLog.target_id == filters["target_id"])
+        if filters.get("start_date"):
+            query = query.where(AuditLog.created_at >= filters["start_date"])
+            count_query = count_query.where(AuditLog.created_at >= filters["start_date"])
+        if filters.get("end_date"):
+            query = query.where(AuditLog.created_at <= filters["end_date"])
+            count_query = count_query.where(AuditLog.created_at <= filters["end_date"])
+
+    query = query.order_by(AuditLog.created_at.desc())
+    query = query.offset((page - 1) * page_size).limit(page_size)
+
+    logs = db.execute(query).scalars().all()
+    total = db.execute(count_query).scalar() or 0
+
+    return logs, total
 
 
 def get_audit_logs(

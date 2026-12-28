@@ -104,7 +104,7 @@ class TestAcknowledgeCommand:
         device = _make_device(db_session, child, token="cmd-device-token")
         cmd = Command(
             id="cmd-ack-2", device_id=device.id, command_type="unlock",
-            status="acknowledged", parameters_json={}, issued_by=parent.id,
+            status="rejected", parameters_json={}, issued_by=parent.id,
             created_at=datetime.now(timezone.utc),
         )
         db_session.add(cmd)
@@ -112,6 +112,27 @@ class TestAcknowledgeCommand:
 
         response = client.post("/commands/cmd-ack-2/ack", headers=_device_auth_headers("cmd-device-token"))
         assert response.status_code == 422
+
+    def test_ack_already_acknowledged_is_idempotent(self, client, db_session):
+        headers = _register_and_login(client)
+        parent = _get_registered_parent(db_session)
+        child = Child(id="cmd-child-3b", parent_id=parent.id, name="Cmd Child 3b", age=8)
+        db_session.add(child)
+        db_session.commit()
+        db_session.refresh(child)
+        device = _make_device(db_session, child, token="cmd-device-token-3b")
+        now = datetime.now(timezone.utc)
+        cmd = Command(
+            id="cmd-ack-2b", device_id=device.id, command_type="unlock",
+            status="acknowledged", acknowledged_at=now, parameters_json={}, issued_by=parent.id,
+            created_at=now,
+        )
+        db_session.add(cmd)
+        db_session.commit()
+
+        response = client.post("/commands/cmd-ack-2b/ack", headers=_device_auth_headers("cmd-device-token-3b"))
+        assert response.status_code == 200
+        assert response.json()["status"] == "acknowledged"
 
     def test_ack_wrong_device(self, client, db_session):
         headers = _register_and_login(client)

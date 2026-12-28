@@ -4,16 +4,22 @@ and Backend heartbeat + policy + event + command sync."""
 
 import asyncio
 import json
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from datetime import date, datetime, timezone
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
 
 import requests
 
 from agent.config import ENV_PRODUCTION, AgentConfig, load_child_id
 from agent.core.activity import ActivitySample
+from agent.core.app_groups import AppGroupBudgetTracker, AppGroupRule
 from agent.core.clock import MonotonicClock, monotonic_now
-from agent.core.dns_proxy import DNSPolicyFilter, flush_dns_cache
+from agent.core.dns_proxy import (
+    DNSPolicyFilter,
+    check_adapter_dns_status,
+    flush_dns_cache,
+)
+from agent.core.eye_break import EyeBreakReminder
 from agent.core.http_client import HTTPClient
 from agent.core.logging import get_logger
 from agent.core.policy import (
@@ -22,11 +28,17 @@ from agent.core.policy import (
     AgentPolicy,
     parse_policy,
 )
-from agent.core.process_controller import EnforcementAction, ProcessController
+from agent.core.process_controller import (
+    PROTECTED_PROCESSES,
+    EnforcementAction,
+    ProcessController,
+)
 from agent.service.backend_sync import (
     CommandState,
     acknowledge_command,
+    fetch_app_groups,
     fetch_device_access_requests,
+    parse_iso_utc,
     upload_pending_events,
 )
 from agent.service.heartbeat import HeartbeatResult, send_heartbeat
@@ -84,6 +96,12 @@ class AgentService:
         dns_cache_flusher: Optional[Callable[[], bool]] = None,
         notifier: Optional[NotificationDispatcher] = None,
         access_status_check_seconds: int = 30,
+        eye_break_reminder: Optional[EyeBreakReminder] = None,
+        expected_system_dns: Optional[str] = None,
+        dns_interface_name: Optional[str] = None,
+        dns_tamper_check_seconds: int = 60,
+        dns_status_checker: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        app_group_tracker: Optional[AppGroupBudgetTracker] = None,
     ):
         self.store = store
         self.activity_source = activity_source
@@ -99,13 +117,28 @@ class AgentService:
         self.dns_filter = dns_filter
         self._dns_cache_flusher = dns_cache_flusher
         self.notifier = notifier
+        self.eye_break_reminder: Optional[EyeBreakReminder] = (
+            eye_break_reminder if eye_break_reminder is not None else EyeBreakReminder()
+        )
+        self.expected_system_dns: Optional[str] = (expected_system_dns or "").strip() or None
+        self.dns_interface_name: Optional[str] = (dns_interface_name or "").strip() or None
+        self.dns_tamper_check_seconds: int = max(1, int(dns_tamper_check_seconds))
+        self._dns_status_checker = dns_status_checker or check_adapter_dns_status
+        self.last_dns_tamper_check: Optional[datetime] = None
+        self._dns_tamper_active: bool = self.store.get_state("dns_tamper_state") == "tampered"
 
         self.command_state = CommandState()
+        self._restore_persisted_pause()
         self.backend_online: bool = False
         self.dns_proxy_active: bool = False
         self._active_policy_checksum: Optional[str] = None
         self.policy: Optional[AgentPolicy] = self._load_cached_policy()
         self._apply_policy_to_dns_filter()
+        self.app_group_tracker: AppGroupBudgetTracker = (
+            app_group_tracker
+            if app_group_tracker is not None
+            else AppGroupBudgetTracker(store=self.store)
+        )
 
         # Monotonic clock used to measure usage intervals independent of the
         # system wall clock (immune to clock rollback/forward tampering).
@@ -114,6 +147,7 @@ class AgentService:
 
         self.previous_sample: Optional[ActivitySample] = None
         self.previous_at: Optional[datetime] = None
+        self._previous_sample_sha256: Optional[str] = None
         self._fraction_key = None
         self._fraction_seconds = 0.0
         self.last_policy_refresh: Optional[datetime] = None
@@ -311,9 +345,119 @@ class AgentService:
                     self._dns_notify_dedup.pop(stale_k, None)
                 self.notifier.notify_domain_blocked(domain)
 
+    def _restore_persisted_pause(self, now: Optional[datetime] = None) -> None:
+        """Reload any non-expired `paused_until` from SQLite `agent_state` across restarts."""
+        raw = self.store.get_state("paused_until")
+        if not raw:
+            return
+        parsed = parse_iso_utc(raw)
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if parsed is not None and ref_now < parsed:
+            self.command_state.paused_until = parsed
+        else:
+            self.command_state.paused_until = None
+            self.store.delete_state("paused_until")
+
+    def _persist_pause_state(
+        self,
+        paused_until: Optional[datetime],
+        now: Optional[datetime] = None,
+    ) -> None:
+        """Persist or clear `paused_until` (UTC ISO) in SQLite `agent_state`."""
+        ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if paused_until is not None:
+            paused_utc = (
+                paused_until.astimezone(timezone.utc)
+                if paused_until.tzinfo is not None
+                else paused_until.replace(tzinfo=timezone.utc)
+            )
+            if ref_now < paused_utc:
+                self.command_state.paused_until = paused_utc
+                self.store.set_state("paused_until", paused_utc.isoformat(), ref_now)
+                return
+        self.command_state.paused_until = None
+        self.store.delete_state("paused_until")
+
+    def _check_pause_expiry(self, now: datetime) -> bool:
+        """Auto-expire persisted `paused_until` cleanly (including offline)."""
+        if self.command_state.expire_pause_if_needed(now):
+            self.store.delete_state("paused_until")
+            return True
+        return False
+
+    def _execute_wipe_cache(self, cmd_id: str, now: datetime) -> int:
+        """Idempotently wipe ONLY cached local events in SQLite and clear in-memory buffers."""
+        clean_id = (cmd_id or "").strip()
+        last_wipe_id = self.store.get_state("last_wipe_command_id")
+        if clean_id and last_wipe_id == clean_id:
+            logger.info("Duplicate wipe_cache command skipped (idempotent): cleared 0 cached events")
+            return 0
+
+        deleted_count = self.store.wipe_cached_events()
+        self._dns_notify_dedup.clear()
+        self._fraction_key = None
+        self._fraction_seconds = 0.0
+        if clean_id:
+            self.store.set_state("last_wipe_command_id", clean_id, now)
+        logger.info("Executed wipe_cache command: cleared %d cached events", deleted_count)
+        return deleted_count
+
+    def check_dns_tamper(
+        self,
+        now: datetime,
+        *,
+        force: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        """Periodically verify system DNS still points to expected local proxy (read-only)."""
+        if not self.dns_proxy_active or not self.expected_system_dns or not self.dns_interface_name:
+            return None
+        if (
+            not force
+            and self.last_dns_tamper_check is not None
+            and (now - self.last_dns_tamper_check).total_seconds()
+            < self.dns_tamper_check_seconds
+        ):
+            return None
+
+        self.last_dns_tamper_check = now
+        status = self._dns_status_checker(self.dns_interface_name, self.expected_system_dns)
+        if not isinstance(status, dict) or not status.get("check_ok", False):
+            return status if isinstance(status, dict) else None
+
+        if status.get("tampered", False):
+            if not self._dns_tamper_active:
+                self._dns_tamper_active = True
+                self.store.set_state("dns_tamper_state", "tampered", now)
+                details: Dict[str, Any] = {
+                    "interface_name": self.dns_interface_name,
+                    "expected_dns": self.expected_system_dns,
+                    "configured_dns": list(status.get("configured_dns") or []),
+                    "is_dhcp": bool(status.get("is_dhcp", False)),
+                }
+                if self.policy is not None:
+                    details["policy_id"] = self.policy.policy_id
+                self.store.log_event(
+                    "dns_tamper",
+                    now,
+                    subject="dns_manual_change",
+                    details=details,
+                )
+                if self.notifier is not None:
+                    self.notifier.notify(
+                        "OpenGuard Kids — Thay đổi cài đặt DNS",
+                        "Cài đặt DNS của máy đã được thay đổi khỏi bộ lọc OpenGuard Kids và đã được ghi nhận tới Bố/Mẹ.",
+                    )
+        else:
+            if self._dns_tamper_active:
+                self._dns_tamper_active = False
+                self.store.set_state("dns_tamper_state", "ok", now)
+
+        return status
+
     def get_status_snapshot(self, now: Optional[datetime] = None) -> TrayStatusSnapshot:
         """Build a live status snapshot for Tray UI and CLI status views."""
         now = now or datetime.now(timezone.utc)
+        self._check_pause_expiry(now)
         paired = bool(self.device_token_provider and self.device_token_provider())
         state = self.previous_sample.state if self.previous_sample else "active"
         if self.policy is not None:
@@ -415,10 +559,41 @@ class AgentService:
                 "cục bộ nhưng chưa thể áp quota/lịch."
             )
 
+    def set_app_groups(
+        self,
+        groups: Iterable[Union[AppGroupRule, Dict[str, Any]]],
+        *,
+        persist: bool = True,
+    ) -> Tuple[AppGroupRule, ...]:
+        """Update active custom app-group rules for per-group budget tracking."""
+        return self.app_group_tracker.set_rules(groups, persist=persist)
+
+    def _local_date(self, dt: datetime) -> date:
+        if self.policy is not None:
+            return self.policy.local_date(dt)
+        return dt.astimezone().date()
+
+    def _resolve_sample_sha256(self, sample: ActivitySample) -> Optional[str]:
+        """Best-effort SHA-256 resolution for the active foreground sample."""
+        direct_sha = getattr(sample, "executable_sha256", None) or getattr(sample, "sha256", None)
+        if direct_sha:
+            return str(direct_sha).strip().lower()
+        if self.process_controller is None or not sample.app_name:
+            return None
+        sample_exe = getattr(sample, "exe", None)
+        if sample_exe:
+            return self.process_controller._hash_provider(sample_exe)
+        if self.app_group_tracker.has_sha256_rules:
+            return self.process_controller.resolve_executable_sha256(sample.app_name)
+        return None
+
     def poll_once(self, now: Optional[datetime] = None) -> ActivitySample:
         now = now or datetime.now(timezone.utc)
         if now.tzinfo is None:
             raise ValueError("Thời gian poll phải có múi giờ.")
+
+        self.last_enforcement_actions = []
+        self._check_pause_expiry(now)
 
         # Detect system clock tampering (rollback/forward) against the
         # server-anchored monotonic estimate before using wall-clock `now`.
@@ -433,6 +608,7 @@ class AgentService:
             print(f"[CẢNH BÁO] Phát hiện bất thường đồng hồ hệ thống: {anomaly}")
 
         self.refresh_policy(now)
+        self.check_dns_tamper(now)
         sample = self.activity_source.sample()
         if not isinstance(sample, ActivitySample):
             raise TypeError("activity_source.sample() phải trả ActivitySample.")
@@ -459,13 +635,56 @@ class AgentService:
         self._last_poll_mono = mono_now
 
         if previous is not None and previous_at is not None and elapsed_seconds is not None:
-            self._record_elapsed_usage(previous, previous_at, now, elapsed_seconds=elapsed_seconds)
+            self._record_elapsed_usage(
+                previous,
+                previous_at,
+                now,
+                elapsed_seconds=elapsed_seconds,
+                executable_sha256=self._previous_sample_sha256,
+            )
+
+        if self.eye_break_reminder is not None:
+            if (
+                sample.state in ("idle", "locked")
+                or sample.idle_seconds >= self.eye_break_reminder.idle_reset_seconds
+            ):
+                self.eye_break_reminder.record_activity(
+                    sample.state,
+                    0.0,
+                    idle_seconds=sample.idle_seconds,
+                )
+            elif previous is not None and previous_at is not None and previous.state == "active":
+                eye_elapsed = (
+                    (now - previous_at).total_seconds()
+                    if (elapsed_seconds is None or elapsed_seconds < 1.0)
+                    else elapsed_seconds
+                )
+                if 0 < eye_elapsed <= self.poll_seconds * 2:
+                    eye_event = self.eye_break_reminder.record_activity(
+                        "active",
+                        eye_elapsed,
+                        idle_seconds=sample.idle_seconds,
+                    )
+                    if eye_event is not None and self.notifier is not None:
+                        self.notifier.notify_eye_break(
+                            eye_event.interval_minutes,
+                            eye_event.break_seconds,
+                        )
+
+        sample_sha256 = (
+            self._resolve_sample_sha256(sample)
+            if sample.state == "active" and sample.app_name
+            else None
+        )
 
         if self.policy:
             self._evaluate_policy(sample, now)
 
+        self._evaluate_app_groups(sample, now, executable_sha256=sample_sha256)
+
         self.previous_sample = sample
         self.previous_at = now
+        self._previous_sample_sha256 = sample_sha256
         self._sync_pending_events(now)
         return sample
 
@@ -497,6 +716,7 @@ class AgentService:
             return None
 
         self.last_heartbeat_at = now
+        self._check_pause_expiry(now)
         local_date = (
             self.policy.local_date(now) if self.policy else now.astimezone().date()
         )
@@ -544,6 +764,11 @@ class AgentService:
         # clock tampering can be detected.
         if hb_result.server_time:
             self._clock.anchor_server_time(hb_result.server_time)
+
+        if hb_result.paused_until:
+            parsed_pause = parse_iso_utc(hb_result.paused_until)
+            if parsed_pause is not None:
+                self._persist_pause_state(parsed_pause, now)
 
         if hb_result.pending_data_wipe_at:
             deleted_events = self.store.clear_all_events()
@@ -596,6 +821,14 @@ class AgentService:
         if needs_policy:
             await self.sync_policy_from_backend(now, device_token=self._current_token())
 
+        groups_token = self._current_token() or device_token
+        fetched_groups = await fetch_app_groups(self.http_client, groups_token)
+        if fetched_groups is not None:
+            try:
+                self.set_app_groups(fetched_groups, persist=True)
+            except (TypeError, ValueError) as error:
+                logger.warning("Failed to apply fetched app groups: %s", error)
+
         await self.upload_events_to_backend(now, device_token=self._current_token())
         return hb_result
 
@@ -615,7 +848,10 @@ class AgentService:
             applied_type = self.command_state.apply_command(cmd, now, local_date=local_date)
             cmd_id = str(cmd.get("id") or "").strip()
 
-            if applied_type == "lock":
+            if applied_type == "wipe_cache":
+                self._execute_wipe_cache(cmd_id, now)
+            elif applied_type == "lock":
+                self._persist_pause_state(None, now)
                 self.store.log_event(
                     "locked",
                     now,
@@ -625,6 +861,10 @@ class AgentService:
                 if self.notifier is not None:
                     self.notifier.notify_device_locked(self.command_state.lock_message)
             elif applied_type in ("bonus_15m", "pause_2h", "unlock"):
+                if applied_type == "pause_2h":
+                    self._persist_pause_state(self.command_state.paused_until, now)
+                elif applied_type == "unlock":
+                    self._persist_pause_state(None, now)
                 self.store.log_event(
                     "override_granted",
                     now,
@@ -867,7 +1107,6 @@ class AgentService:
         The command is applied through the same CommandState as heartbeat-delivered
         commands so behaviour is identical regardless of transport.
         """
-        assert self.http_client is not None
         token = self.device_token_provider() if self.device_token_provider else None
         if not token:
             logger.warning("Cannot apply urgent command %s: no device token", cmd.command_id)
@@ -885,7 +1124,10 @@ class AgentService:
         self.pending_commands.append(cmd_dict)
         applied_type = self.command_state.apply_command(cmd_dict, now, local_date=local_date)
 
-        if applied_type == "lock":
+        if applied_type == "wipe_cache":
+            self._execute_wipe_cache(cmd.command_id, now)
+        elif applied_type == "lock":
+            self._persist_pause_state(None, now)
             self.store.log_event(
                 "locked",
                 now,
@@ -895,6 +1137,10 @@ class AgentService:
             if self.notifier is not None:
                 self.notifier.notify_device_locked(self.command_state.lock_message)
         elif applied_type in ("bonus_15m", "pause_2h", "unlock"):
+            if applied_type == "pause_2h":
+                self._persist_pause_state(self.command_state.paused_until, now)
+            elif applied_type == "unlock":
+                self._persist_pause_state(None, now)
             self.store.log_event(
                 "override_granted",
                 now,
@@ -936,6 +1182,7 @@ class AgentService:
         now: datetime,
         *,
         elapsed_seconds: Optional[float] = None,
+        executable_sha256: Optional[str] = None,
     ) -> None:
         if previous.state != "active" or not previous.app_name:
             return
@@ -954,11 +1201,7 @@ class AgentService:
             self._fraction_seconds = 0.0
             return
 
-        local_date = (
-            self.policy.local_date(previous_at)
-            if self.policy
-            else previous_at.astimezone().date()
-        )
+        local_date = self._local_date(previous_at)
         fraction_key = (local_date, previous.app_name)
         if fraction_key != self._fraction_key:
             self._fraction_key = fraction_key
@@ -972,6 +1215,13 @@ class AgentService:
             whole_seconds,
             now,
         )
+        if not self.command_state.is_locked and not self.command_state.is_paused(now):
+            self.app_group_tracker.record_active_seconds(
+                previous.app_name,
+                elapsed,
+                executable_sha256=executable_sha256,
+                today=local_date,
+            )
 
     def _evaluate_policy(self, sample: ActivitySample, now: datetime) -> None:
         assert self.policy is not None
@@ -1082,7 +1332,7 @@ class AgentService:
                 paused=paused,
                 target_process_names=target_names,
             )
-            self.last_enforcement_actions = actions
+            self.last_enforcement_actions.extend(actions)
             for action in actions:
                 self.store.log_event(
                     "blocked_app",
@@ -1097,6 +1347,87 @@ class AgentService:
                 )
                 if self.notifier is not None:
                     self.notifier.notify_app_blocked(action.process_name, action.reason)
+
+    def _evaluate_app_groups(
+        self,
+        sample: ActivitySample,
+        now: datetime,
+        *,
+        executable_sha256: Optional[str] = None,
+    ) -> None:
+        if sample.state != "active" or not sample.app_name:
+            return
+        if self.command_state.is_locked or self.command_state.is_paused(now):
+            return
+
+        local_date = self._local_date(now)
+        exceeded_group = self.app_group_tracker.is_app_group_exceeded(
+            sample.app_name,
+            executable_sha256=executable_sha256,
+            today=local_date,
+        )
+        if exceeded_group is None or exceeded_group.daily_limit_min is None:
+            return
+
+        protected_names = (
+            self.process_controller.protected_processes
+            if self.process_controller is not None
+            else PROTECTED_PROCESSES
+        )
+        sample_is_protected = sample.app_name.casefold() in protected_names
+        reason_text = f"Hết ngân sách nhóm {exceeded_group.name}"
+        policy_id = self.policy.policy_id if self.policy is not None else "app_group"
+
+        if self.process_controller is not None:
+            actions = self.process_controller.enforce_app_group(
+                exceeded_group,
+                policy_id=policy_id,
+            )
+            self.last_enforcement_actions.extend(actions)
+            for action in actions:
+                self.store.log_event(
+                    "blocked_app",
+                    now,
+                    subject=action.process_name,
+                    details={
+                        "policy_id": action.policy_id,
+                        "group_id": exceeded_group.id,
+                        "group_name": exceeded_group.name,
+                        "pid": action.pid,
+                        "reason": reason_text,
+                        "terminated": action.terminated,
+                    },
+                )
+            if not actions and not sample_is_protected:
+                self.store.log_event(
+                    "blocked_app",
+                    now,
+                    subject=sample.app_name,
+                    details={
+                        "policy_id": policy_id,
+                        "group_id": exceeded_group.id,
+                        "group_name": exceeded_group.name,
+                        "reason": reason_text,
+                        "terminated": False,
+                    },
+                )
+            if self.notifier is not None and not sample_is_protected:
+                self.notifier.notify_app_blocked(sample.app_name, reason_text)
+        elif not sample_is_protected:
+            self.store.log_event(
+                "blocked_app",
+                now,
+                subject=sample.app_name,
+                details={
+                    "policy_id": policy_id,
+                    "group_id": exceeded_group.id,
+                    "group_name": exceeded_group.name,
+                    "reason": reason_text,
+                    "terminated": False,
+                },
+            )
+            if self.notifier is not None:
+                self.notifier.notify_app_blocked(sample.app_name, reason_text)
 
     def _sync_pending_events(self, now: datetime) -> None:
         if not self.backend_url:

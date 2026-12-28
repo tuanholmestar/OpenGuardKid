@@ -22,7 +22,7 @@ class AuthLoginRequest(BaseModel):
 
     email: EmailStr
     password: str = Field(..., min_length=1)
-    totp_code: str | None = Field(default=None, pattern=r"^\d{6}$")
+    totp_code: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class AuthLogoutRequest(BaseModel):
@@ -40,6 +40,7 @@ class ParentResponse(BaseModel):
     email: str
     full_name: str
     role: str
+    totp_enabled: bool = False
 
 
 class AuthResponse(BaseModel):
@@ -57,3 +58,55 @@ class AuthMeResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     user: ParentResponse | None
+
+
+class TotpEnrollResponse(BaseModel):
+    """Response schema for starting TOTP 2FA enrollment."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    secret: str
+    otpauth_uri: str
+
+
+class TotpVerifyRequest(BaseModel):
+    """Request schema for verifying TOTP enrollment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class TotpVerifyResponse(BaseModel):
+    """Response schema returned ONCE upon enabling TOTP 2FA."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    recovery_codes: list[str]
+
+
+class TotpDisableRequest(BaseModel):
+    """Request schema for disabling TOTP 2FA (requires password + TOTP/recovery code)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(..., min_length=1, max_length=128)
+    code: str = Field(..., min_length=1, max_length=32)
+
+
+class TotpDisableResponse(BaseModel):
+    """Response schema for disabling TOTP 2FA."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+
+
+class TotpStatusResponse(BaseModel):
+    """Response schema for current 2FA status."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool
+    recovery_codes_remaining: int

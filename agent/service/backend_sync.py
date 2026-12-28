@@ -44,10 +44,28 @@ EVENT_TYPE_MAP: Dict[str, str] = {
     "grace_period_elapsed": "quota_warning",
     "quota_warning": "quota_warning",
     "schedule_closed": "blocked_app",
+    "dns_tamper": "blocked_domain",
+    "policy_violation": "blocked_domain",
     "locked": "locked",
     "unlock_request": "unlock_request",
     "override_granted": "override_granted",
 }
+
+
+def parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def map_event_to_backend_payload(
@@ -105,7 +123,28 @@ class CommandState:
     bonus_date: Optional[date] = None
 
     def is_paused(self, now: datetime) -> bool:
-        return self.paused_until is not None and now < self.paused_until
+        if self.paused_until is None:
+            return False
+        now_utc = (
+            now.astimezone(timezone.utc)
+            if now.tzinfo is not None
+            else now.replace(tzinfo=timezone.utc)
+        )
+        paused_utc = (
+            self.paused_until.astimezone(timezone.utc)
+            if self.paused_until.tzinfo is not None
+            else self.paused_until.replace(tzinfo=timezone.utc)
+        )
+        return now_utc < paused_utc
+
+    def expire_pause_if_needed(self, now: datetime) -> bool:
+        """Clear `paused_until` if `now >= paused_until`. Returns True if expired."""
+        if self.paused_until is None:
+            return False
+        if not self.is_paused(now):
+            self.paused_until = None
+            return True
+        return False
 
     def effective_bonus_minutes(self, local_date: date) -> int:
         if self.bonus_date != local_date:
@@ -119,7 +158,7 @@ class CommandState:
         *,
         local_date: Optional[date] = None,
     ) -> str:
-        """Apply a backend command dict (`lock`, `unlock`, `bonus_15m`, `pause_2h`)."""
+        """Apply a backend command dict (`lock`, `unlock`, `bonus_15m`, `pause_2h`, `wipe_cache`)."""
         cmd_type = str(
             command.get("command_type") or command.get("command") or ""
         ).strip().lower()
@@ -129,15 +168,27 @@ class CommandState:
         if cmd_type == "lock":
             self.is_locked = True
             self.lock_message = str(message)[:255] if message else "Thiết bị đã bị phụ huynh khóa."
+            self.paused_until = None
             return "lock"
 
         if cmd_type == "unlock":
             self.is_locked = False
             self.lock_message = None
+            self.paused_until = None
             return "unlock"
 
         if cmd_type == "pause_2h":
-            self.paused_until = now + timedelta(hours=2)
+            raw_until = params.get("paused_until") or command.get("paused_until")
+            parsed_until = parse_iso_utc(raw_until) if isinstance(raw_until, str) else None
+            if parsed_until is not None:
+                self.paused_until = parsed_until
+            else:
+                now_utc = (
+                    now.astimezone(timezone.utc)
+                    if now.tzinfo is not None
+                    else now.replace(tzinfo=timezone.utc)
+                )
+                self.paused_until = now_utc + timedelta(hours=2)
             return "pause_2h"
 
         if cmd_type == "bonus_15m":
@@ -147,6 +198,9 @@ class CommandState:
                 self.bonus_minutes_today = 0
             self.bonus_minutes_today += 15
             return "bonus_15m"
+
+        if cmd_type == "wipe_cache":
+            return "wipe_cache"
 
         return "unknown"
 
@@ -319,3 +373,40 @@ async def fetch_device_access_requests(
     if not isinstance(requests_list, list):
         return False, None, "Phản hồi backend không hợp lệ (thiểu 'requests' là danh sách)."
     return True, requests_list, None
+
+
+async def fetch_app_groups(
+    http_client: HTTPClient,
+    device_token: str,
+) -> Optional[List[Dict[str, Any]]]:
+    """Fetch active custom app groups from GET /api/agent/app-groups.
+
+    Returns a list of group dicts on HTTP 200, or ``None`` if unpaired,
+    endpoint is unavailable (404 on older backends), connection/timeout fails,
+    or the payload does not contain a ``groups`` list.
+    """
+    if not device_token or not http_client:
+        return None
+    try:
+        async with http_client as client:
+            response = await client.get(
+                "/api/agent/app-groups",
+                device_token=device_token,
+            )
+    except (AgentConnectionError, AgentTimeoutError, AgentAPIError, AgentHTTPError) as error:
+        logger.warning("Failed to fetch app groups: %s", error)
+        return None
+
+    if isinstance(response, list):
+        return [item for item in response if isinstance(item, dict)]
+    if not isinstance(response, dict):
+        logger.warning("Invalid /api/agent/app-groups payload (expected dict or list)")
+        return None
+    if "groups" not in response:
+        return None
+    groups = response.get("groups")
+    if not isinstance(groups, list):
+        logger.warning("Invalid /api/agent/app-groups payload ('groups' is not a list)")
+        return None
+    return [item for item in groups if isinstance(item, dict)]
+
