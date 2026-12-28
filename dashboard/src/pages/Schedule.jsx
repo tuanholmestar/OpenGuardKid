@@ -214,7 +214,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
       )}
 
       {/* Clean 2-Column Daily Limits Bar + Collapsible Per-Group Limits */}
-      <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 sm:p-6">
+      <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 sm:p-6">
         <form onSubmit={handleSaveQuotas} className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h1 className="text-lg sm:text-xl font-black text-slate-900">
@@ -223,7 +223,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
             <button
               type="submit"
               disabled={savingQuotas}
-              className="btn-toy inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-xs sm:text-sm self-start sm:self-auto"
+              className="btn-toy inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs sm:text-sm self-start sm:self-auto"
             >
               {savingQuotas ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
               <span>Lưu hạn mức</span>
@@ -232,7 +232,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Weekday Stepper */}
-            <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 flex items-center justify-between gap-3">
+            <div className="rounded-2xl border border-sky-200/80 bg-sky-50/50 p-4 flex items-center justify-between gap-3">
               <div>
                 <label htmlFor="weekday-limit" className="block text-sm font-black text-slate-900">
                   Hạn mức ngày thường
@@ -272,7 +272,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
             </div>
 
             {/* Weekend Stepper */}
-            <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 flex items-center justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4 flex items-center justify-between gap-3">
               <div>
                 <label htmlFor="weekend-limit" className="block text-sm font-black text-slate-900">
                   Cuối tuần
@@ -283,7 +283,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                 <button
                   type="button"
                   onClick={() => setWeekendLimitMin((v) => clampMinutes(Number(v) - 15))}
-                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-amber-100 flex items-center justify-center text-slate-700"
+                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-sky-100 flex items-center justify-center text-slate-700"
                   aria-label="Giảm 15 phút cuối tuần"
                 >
                   <Minus className="w-3.5 h-3.5" />
@@ -297,12 +297,12 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                   step={5}
                   value={weekendLimitMin}
                   onChange={(e) => setWeekendLimitMin(e.target.value)}
-                  className="w-20 text-center rounded-xl border-2 border-amber-200 bg-white px-2 py-1.5 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  className="w-20 text-center rounded-xl border-2 border-slate-200 bg-white px-2 py-1.5 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
                 />
                 <button
                   type="button"
                   onClick={() => setWeekendLimitMin((v) => clampMinutes(Number(v) + 15))}
-                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-amber-100 flex items-center justify-center text-slate-700"
+                  className="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-sky-100 flex items-center justify-center text-slate-700"
                   aria-label="Tăng 15 phút cuối tuần"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -329,18 +329,18 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
 
             {showGroupLimits && (
               <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 animate-pop-in">
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black text-emerald-950 flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5 text-sky-600" />
                       Học tập
                     </span>
-                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 cursor-pointer">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={studyUnlimited}
                         onChange={(e) => setStudyUnlimited(e.target.checked)}
-                        className="rounded border-emerald-400 text-emerald-600"
+                        className="rounded border-slate-300 text-sky-600"
                       />
                       Không giới hạn
                     </label>
@@ -354,15 +354,15 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                       disabled={studyUnlimited}
                       value={studyMin}
                       onChange={(e) => setStudyMin(e.target.value)}
-                      className="w-24 rounded-xl border border-emerald-200 bg-white disabled:bg-slate-100 disabled:text-slate-400 px-3 py-1.5 text-xs font-black"
+                      className="w-24 rounded-xl border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400 px-3 py-1.5 text-xs font-black focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                     <span className="text-xs font-bold text-slate-600">phút</span>
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-2">
-                  <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
-                    <Gamepad2 className="w-3.5 h-3.5 text-amber-600" />
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                  <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                    <Gamepad2 className="w-3.5 h-3.5 text-sky-600" />
                     Trò chơi
                   </span>
                   <div className="flex items-center gap-2">
@@ -374,14 +374,14 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                       step={5}
                       value={gamesMin}
                       onChange={(e) => setGamesMin(e.target.value)}
-                      className="w-24 rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs font-black"
+                      className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-black focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                     <span className="text-xs font-bold text-slate-600">phút</span>
                   </div>
                 </div>
 
-                <div className="rounded-2xl border border-sky-200 bg-sky-50/50 p-3.5 space-y-2">
-                  <span className="text-xs font-black text-sky-950 flex items-center gap-1.5">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                  <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                     <Film className="w-3.5 h-3.5 text-sky-600" />
                     Giải trí
                   </span>
@@ -394,7 +394,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                       step={5}
                       value={entertainmentMin}
                       onChange={(e) => setEntertainmentMin(e.target.value)}
-                      className="w-24 rounded-xl border border-sky-200 bg-white px-3 py-1.5 text-xs font-black"
+                      className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-black focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                     <span className="text-xs font-bold text-slate-600">phút</span>
                   </div>
@@ -406,7 +406,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
       </section>
 
       {/* Clean 7x48 Schedule Matrix */}
-      <section className="bg-white border-2 border-sky-200/90 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
+      <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-black text-slate-900">Khung giờ được dùng máy</h2>
@@ -417,8 +417,8 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
 
           {/* Clear 2-Item Legend: Xanh = Được dùng, Xám = Giờ nghỉ */}
           <div className="flex items-center gap-4 text-xs font-extrabold">
-            <span className="inline-flex items-center gap-1.5 text-emerald-800">
-              <span className="w-4 h-4 rounded bg-emerald-400 border border-emerald-500 inline-block" />
+            <span className="inline-flex items-center gap-1.5 text-sky-800">
+              <span className="w-4 h-4 rounded bg-sky-500 border border-sky-600 inline-block" />
               <span>Được dùng</span>
             </span>
             <span className="inline-flex items-center gap-1.5 text-slate-600">
@@ -434,21 +434,21 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
             <button
               type="button"
               onClick={() => applyPreset('school')}
-              className="px-3.5 py-1.5 rounded-full border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-extrabold text-emerald-900 transition-colors"
+              className="px-3.5 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-xs font-extrabold text-slate-700 hover:text-sky-900 transition-colors"
             >
               Ngày học
             </button>
             <button
               type="button"
               onClick={() => applyPreset('weekend')}
-              className="px-3.5 py-1.5 rounded-full border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-extrabold text-amber-900 transition-colors"
+              className="px-3.5 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-xs font-extrabold text-slate-700 hover:text-sky-900 transition-colors"
             >
               Cuối tuần
             </button>
             <button
               type="button"
               onClick={() => applyPreset('open_all')}
-              className="px-3.5 py-1.5 rounded-full border border-sky-200 bg-sky-50 hover:bg-sky-100 text-xs font-extrabold text-sky-900 transition-colors"
+              className="px-3.5 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-xs font-extrabold text-slate-700 hover:text-sky-900 transition-colors"
             >
               Mở toàn bộ
             </button>
@@ -458,7 +458,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
             type="button"
             disabled={savingMatrix}
             onClick={handleSaveMatrix}
-            className="btn-toy inline-flex items-center gap-1.5 px-5 py-2.5 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm"
+            className="btn-toy inline-flex items-center gap-1.5 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs sm:text-sm"
           >
             {savingMatrix ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>Lưu lịch tuần</span>
@@ -466,13 +466,13 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
         </div>
 
         {/* Scrollable 7x48 Grid */}
-        <div className="matrix-scroll overflow-x-auto border border-slate-200 rounded-2xl select-none bg-[#FFFDF7]">
+        <div className="matrix-scroll overflow-x-auto border border-slate-200 rounded-2xl select-none bg-slate-50/40">
           <div className="min-w-[780px] p-3">
             <div
               className="grid items-center mb-1.5"
               style={{ gridTemplateColumns: '84px repeat(48, minmax(13px, 1fr))' }}
             >
-              <div className="sticky left-0 bg-[#FFFDF7] z-10 text-[11px] font-bold text-slate-400">
+              <div className="sticky left-0 bg-slate-50/40 z-10 text-[11px] font-bold text-slate-400">
                 Giờ
               </div>
               {Array.from({ length: 24 }, (_, h) => (
@@ -500,7 +500,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                       title={`Bật/tắt cả ngày ${dayName}`}
                       className={`sticky left-0 z-10 text-left text-xs font-extrabold px-2 py-1 rounded-lg mr-1.5 transition-colors ${
                         isWeekend
-                          ? 'bg-amber-100/80 text-amber-950 hover:bg-amber-200/80'
+                          ? 'bg-sky-50 text-sky-900 hover:bg-sky-100'
                           : 'bg-white text-slate-700 hover:bg-slate-100'
                       }`}
                     >
@@ -519,7 +519,7 @@ export default function Schedule({ activeChild, activeDevice, onStateChange }) {
                           aria-label={`${dayName} ${formatSlotRange(slotIdx)}`}
                           className={`h-7 rounded-[4px] transition-colors cursor-crosshair ${
                             allowed
-                              ? 'bg-emerald-400 hover:bg-emerald-500'
+                              ? 'bg-sky-500 hover:bg-sky-600'
                               : 'bg-slate-200/80 hover:bg-slate-300'
                           }`}
                         />

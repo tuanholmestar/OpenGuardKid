@@ -201,6 +201,44 @@ def ensure_demo_aes_gcm_key(
     }
 
 
+def ensure_demo_blind_index_key(
+    *,
+    env_path: Path = DEFAULT_ENV_PATH,
+    write_env: bool = True,
+) -> Dict[str, Any]:
+    """Ensure a valid OGK_EVENT_SUBJECT_BLIND_INDEX_KEY (>=32 chars) exists in env / `backend/.env`.
+
+    Reuses an existing valid key without overwriting. NEVER prints the secret value.
+    """
+    file_env = parse_env_file(env_path)
+    env_val = os.getenv("OGK_EVENT_SUBJECT_BLIND_INDEX_KEY", "").strip()
+    file_val = file_env.get("OGK_EVENT_SUBJECT_BLIND_INDEX_KEY", "").strip()
+
+    key_val = ""
+    if len(env_val) >= 32:
+        key_val = env_val
+    elif len(file_val) >= 32:
+        key_val = file_val
+
+    generated_new = False
+    if not key_val:
+        key_val = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+        generated_new = True
+
+    os.environ["OGK_EVENT_SUBJECT_BLIND_INDEX_KEY"] = key_val
+
+    persisted_to: Optional[Path] = None
+    if write_env:
+        if len(file_val) < 32:
+            upsert_env_file(env_path, {"OGK_EVENT_SUBJECT_BLIND_INDEX_KEY": key_val})
+        persisted_to = env_path
+
+    return {
+        "generated_new": generated_new,
+        "env_file": str(persisted_to) if persisted_to else None,
+    }
+
+
 def ensure_demo_ed25519_keys(
     *,
     env_path: Path = DEFAULT_ENV_PATH,
@@ -648,10 +686,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         env_path=Path(args.env_file),
         write_env=not args.no_write_env,
     )
+    blind_idx_info = ensure_demo_blind_index_key(
+        env_path=Path(args.env_file),
+        write_env=not args.no_write_env,
+    )
 
     print("=== OpenGuard Kids — Ed25519 Policy Signing Keys ===")
     print(f"Key status       : {'GENERATED NEW' if key_info['generated_new'] else 'REUSED EXISTING'}")
     print(f"AES-GCM key      : {'GENERATED NEW' if aes_info['generated_new'] else 'REUSED EXISTING'} (value redacted)")
+    print(f"Blind index key  : {'GENERATED NEW' if blind_idx_info['generated_new'] else 'REUSED EXISTING'} (value redacted)")
     print(f"Signing Key ID   : {key_info['key_id']}")
     if key_info["env_file"]:
         print(f"Saved locally to : {key_info['env_file']} (gitignored — NEVER commit!)")

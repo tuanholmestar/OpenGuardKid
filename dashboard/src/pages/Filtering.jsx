@@ -34,7 +34,7 @@ function ToggleSwitch({ checked, onChange, disabled, label, invertColor = false 
   // When invertColor=true (e.g. "Allowed" switch where ON = Allowed = green, OFF = Blocked = rose/gray)
   const activeBg = invertColor
     ? 'bg-emerald-500 border-emerald-600'
-    : 'bg-sky-500 border-sky-600';
+    : 'bg-sky-600 border-sky-700';
   const inactiveBg = invertColor
     ? 'bg-rose-400 border-rose-500'
     : 'bg-slate-300 border-slate-400';
@@ -412,13 +412,13 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
       {/* 3 Clean Sub-Tabs Switcher: Ứng dụng | Nhóm ngân sách | Trang web */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap p-1.5 rounded-2xl bg-white border-2 border-amber-200 shadow-2xs gap-1">
+        <div className="inline-flex flex-wrap p-1.5 rounded-2xl bg-white border border-slate-200/90 shadow-2xs gap-1">
           <button
             type="button"
             onClick={() => setSubTab('apps')}
             className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'apps'
-                ? 'bg-sky-500 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -431,7 +431,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
             onClick={() => setSubTab('groups')}
             className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'groups'
-                ? 'bg-amber-500 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -444,7 +444,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
             onClick={() => setSubTab('web')}
             className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'web'
-                ? 'bg-emerald-500 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -484,7 +484,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
       {/* SUB-TAB 1: ỨNG DỤNG */}
       {subTab === 'apps' && (
-        <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
+        <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-xs">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -500,7 +500,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
             <button
               type="button"
               onClick={handleOpenAddApp}
-              className="btn-toy inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs sm:text-sm self-start sm:self-auto"
+              className="btn-toy inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm self-start sm:self-auto"
             >
               <Plus className="w-4 h-4" />
               <span>Thêm ứng dụng</span>
@@ -610,7 +610,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                     <button
                       type="submit"
                       disabled={submittingApp}
-                      className="btn-toy px-4 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-xs"
+                      className="btn-toy px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs"
                     >
                       {submittingApp ? 'Đang lưu...' : 'Lưu'}
                     </button>
@@ -645,13 +645,9 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                     <div className="flex items-center gap-3 min-w-0">
                       <span
                         className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold border shrink-0 ${
-                          app.group === 'Học tập'
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : app.group === 'Trò chơi'
-                              ? 'bg-amber-50 text-amber-900 border-amber-200'
-                              : app.group === 'Giải trí'
-                                ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                          app.group === 'Khác'
+                            ? 'bg-slate-100 text-slate-700 border-slate-200'
+                            : 'bg-sky-50 text-sky-900 border-sky-200/80'
                         }`}
                       >
                         {app.group}
@@ -700,7 +696,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
       {/* SUB-TAB 2: NHÓM NGÂN SÁCH (F1 App Group Budgets) */}
       {subTab === 'groups' && (
-        <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-5">
+        <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base sm:text-lg font-black text-slate-900">
@@ -717,14 +713,14 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                 onClick={loadAppGroups}
                 disabled={groupsLoading}
                 title="Làm mới mức sử dụng"
-                className="p-2 rounded-2xl border border-slate-200 text-slate-500 hover:text-amber-700 hover:bg-amber-50"
+                className="p-2 rounded-2xl border border-slate-200 text-slate-500 hover:text-sky-700 hover:bg-sky-50"
               >
                 <RefreshCw className={`w-4 h-4 ${groupsLoading ? 'animate-spin' : ''}`} />
               </button>
               <button
                 type="button"
                 onClick={openCreateGroupForm}
-                className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 border-amber-700 text-white text-xs sm:text-sm"
+                className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tạo nhóm mới</span>
@@ -735,7 +731,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
           {showGroupForm && (
             <form
               onSubmit={handleSaveAppGroup}
-              className="rounded-2xl border-2 border-amber-300 bg-amber-50/50 p-4 sm:p-5 space-y-4 animate-pop-in"
+              className="rounded-2xl border border-sky-200 bg-sky-50/40 p-4 sm:p-5 space-y-4 animate-pop-in"
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-black text-slate-900">
@@ -765,7 +761,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
                     placeholder="VD: Nhóm Trò chơi"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-sky-400"
                   />
                 </div>
 
@@ -779,18 +775,18 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                     value={groupDesc}
                     onChange={(e) => setGroupDesc(e.target.value)}
                     placeholder="VD: Các game trên máy tính"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-white border border-amber-200 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-white border border-slate-200 px-4 py-3">
                 <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={groupUnlimited}
                     onChange={(e) => setGroupUnlimited(e.target.checked)}
-                    className="rounded border-slate-300 text-emerald-600"
+                    className="rounded border-slate-300 text-sky-600"
                   />
                   <span>Không giới hạn thời gian mỗi ngày</span>
                 </label>
@@ -807,7 +803,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                       max={720}
                       value={groupDailyMin}
                       onChange={(e) => setGroupDailyMin(e.target.value)}
-                      className="w-24 rounded-xl border-2 border-amber-200 px-3 py-1.5 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                      className="w-24 rounded-xl border-2 border-slate-200 px-3 py-1.5 text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                     <span className="text-xs font-bold text-slate-500">phút (5–720)</span>
                   </div>
@@ -832,14 +828,14 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                       }
                     }}
                     placeholder="VD: steam.exe hoặc mã SHA-256"
-                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-sky-400"
                   />
                   <input
                     type="text"
                     value={groupItemDisplayInput}
                     onChange={(e) => setGroupItemDisplayInput(e.target.value)}
                     placeholder="Tên hiển thị (VD: Steam)"
-                    className="sm:w-44 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    className="sm:w-44 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
                   />
                   <button
                     type="button"
@@ -867,7 +863,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                               { appIdentifier: proc, displayName: app.name },
                             ])
                           }
-                          className="px-2.5 py-1 rounded-full text-[11px] font-bold border bg-white hover:bg-amber-100 border-amber-200 text-slate-700 disabled:opacity-40"
+                          className="px-2.5 py-1 rounded-full text-[11px] font-bold border bg-white hover:bg-sky-50 border-slate-200 text-slate-700 disabled:opacity-40"
                         >
                           + {app.name}
                         </button>
@@ -881,7 +877,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                     {groupItems.map((it) => (
                       <span
                         key={it.appIdentifier}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-amber-300 text-xs font-bold text-slate-800"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-sky-200 text-xs font-bold text-slate-800"
                       >
                         <span>{it.displayName || it.appIdentifier}</span>
                         {it.displayName && (
@@ -927,7 +923,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                 <button
                   type="submit"
                   disabled={savingGroup}
-                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-amber-500 hover:bg-amber-600 border-amber-700 disabled:opacity-60 text-white text-xs sm:text-sm"
+                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs sm:text-sm"
                 >
                   {savingGroup && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>{editingGroupId ? 'Cập nhật nhóm' : 'Lưu nhóm'}</span>
@@ -938,7 +934,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
 
           {groupsLoading && appGroups.length === 0 ? (
             <div className="py-8 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+              <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
               <span>Đang tải nhóm ngân sách...</span>
             </div>
           ) : appGroups.length === 0 ? (
@@ -959,12 +955,10 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                 return (
                   <div
                     key={group.id}
-                    className={`rounded-2xl border-2 p-4 space-y-3 transition-colors ${
+                    className={`rounded-2xl border p-4 space-y-3 transition-colors ${
                       exceeded
                         ? 'bg-rose-50/50 border-rose-200'
-                        : isUnlimited
-                          ? 'bg-emerald-50/40 border-emerald-200'
-                          : 'bg-[#FFFDF7] border-amber-200'
+                        : 'bg-slate-50/60 border-slate-200/90'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -983,7 +977,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                               className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
                                 exceeded
                                   ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-amber-100 text-amber-950'
+                                  : 'bg-sky-100 text-sky-900'
                               }`}
                             >
                               {group.dailyLimitMin} phút/ngày
@@ -1011,7 +1005,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                           disabled={busyKey === `grp-arch-${group.id}`}
                           onClick={() => handleArchiveOrDeleteGroup(group, true)}
                           title="Lưu trữ nhóm (giải phóng ứng dụng)"
-                          className="p-1.5 rounded-xl text-slate-400 hover:text-amber-700 hover:bg-white disabled:opacity-40"
+                          className="p-1.5 rounded-xl text-slate-400 hover:text-sky-700 hover:bg-white disabled:opacity-40"
                         >
                           <Archive className="w-4 h-4" />
                         </button>
@@ -1051,14 +1045,10 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                         </span>
                       </div>
                       {!isUnlimited && (
-                        <div className="w-full h-2.5 bg-amber-100 rounded-full overflow-hidden">
+                        <div className="w-full h-2.5 bg-sky-100 rounded-full overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
-                              exceeded
-                                ? 'bg-rose-500'
-                                : pct >= 80
-                                  ? 'bg-amber-500'
-                                  : 'bg-sky-500'
+                              exceeded ? 'bg-rose-500' : 'bg-sky-500'
                             }`}
                             style={{ width: `${pct}%` }}
                           />
@@ -1095,7 +1085,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
       {subTab === 'web' && (
         <div className="space-y-5">
           {/* 1. Clean SafeSearch Toggle Row */}
-          <section className="bg-white border-2 border-sky-200 rounded-3xl shadow-storybook p-5 flex items-center justify-between gap-4">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 flex items-center justify-between gap-4">
             <div>
               <h2 className="text-sm sm:text-base font-black text-slate-900">
                 Tìm kiếm an toàn (SafeSearch)
@@ -1113,7 +1103,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
           </section>
 
           {/* 2. 6 Compact Category Toggle Pills */}
-          <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 space-y-3.5">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-3.5">
             <h2 className="text-sm sm:text-base font-black text-slate-900">
               Chặn nhanh theo nhóm nội dung
             </h2>
@@ -1153,7 +1143,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
           </section>
 
           {/* 3. Simple Custom Domain Input & List */}
-          <section className="bg-white border-2 border-purple-200/80 rounded-3xl shadow-storybook p-5 space-y-4">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-4">
             <h2 className="text-sm sm:text-base font-black text-slate-900">
               Chặn hoặc mở riêng từng trang web
             </h2>
@@ -1165,13 +1155,13 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                 value={domainInput}
                 onChange={(e) => setDomainInput(e.target.value)}
                 placeholder="Nhập tên miền, VD: tiktok.com"
-                className="flex-1 rounded-2xl border-2 border-slate-200 bg-slate-50/60 focus:bg-white px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-purple-400"
+                className="flex-1 rounded-2xl border-2 border-slate-200 bg-slate-50/60 focus:bg-white px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
               />
               <div className="flex gap-2 shrink-0">
                 <select
                   value={domainMode}
                   onChange={(e) => setDomainMode(e.target.value)}
-                  className="rounded-2xl border-2 border-slate-200 bg-amber-50/60 px-3.5 py-2.5 text-sm font-extrabold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                  className="rounded-2xl border-2 border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-extrabold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
                 >
                   <option value="block">Chặn</option>
                   <option value="allow">Cho phép</option>
@@ -1179,7 +1169,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
                 <button
                   type="submit"
                   disabled={submittingDomain}
-                  className="btn-toy inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-purple-600 hover:bg-purple-700 border-purple-800 disabled:opacity-60 text-white text-sm"
+                  className="btn-toy inline-flex items-center justify-center gap-1.5 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-sm"
                 >
                   {submittingDomain ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1236,7 +1226,7 @@ export default function Filtering({ activeChild, activeDevice, nt6Allowlist, onS
           </section>
 
           {/* 4. Compact Green 1-Line Pill for Always-Allowed Education & Emergency Sites */}
-          <div className="rounded-2xl border border-emerald-300 bg-emerald-50/80 px-4 py-3">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
             <button
               type="button"
               onClick={() => setShowNt6Details((prev) => !prev)}

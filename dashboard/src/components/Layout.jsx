@@ -29,36 +29,36 @@ const NAV_ITEMS = [
     id: 'overview',
     label: 'Tổng quan',
     icon: Home,
-    activeBg: 'bg-sky-100 text-sky-900 border-sky-300',
-    iconTone: 'bg-sky-500 text-white',
+    activeBg: 'bg-sky-50 text-sky-900 border-sky-200',
+    iconTone: 'bg-sky-600 text-white',
   },
   {
     id: 'children',
     label: 'Hồ sơ Bé',
     icon: Users,
-    activeBg: 'bg-rose-100 text-rose-900 border-rose-300',
-    iconTone: 'bg-rose-500 text-white',
+    activeBg: 'bg-sky-50 text-sky-900 border-sky-200',
+    iconTone: 'bg-sky-600 text-white',
   },
   {
     id: 'schedule',
     label: 'Lịch dùng máy',
     icon: Clock,
-    activeBg: 'bg-amber-100 text-amber-950 border-amber-300',
-    iconTone: 'bg-amber-500 text-white',
+    activeBg: 'bg-sky-50 text-sky-900 border-sky-200',
+    iconTone: 'bg-sky-600 text-white',
   },
   {
     id: 'filtering',
     label: 'Ứng dụng & Web',
     icon: Sliders,
-    activeBg: 'bg-emerald-100 text-emerald-950 border-emerald-300',
-    iconTone: 'bg-emerald-500 text-white',
+    activeBg: 'bg-sky-50 text-sky-900 border-sky-200',
+    iconTone: 'bg-sky-600 text-white',
   },
   {
     id: 'reports',
     label: 'Báo cáo',
     icon: BarChart3,
-    activeBg: 'bg-purple-100 text-purple-950 border-purple-300',
-    iconTone: 'bg-purple-500 text-white',
+    activeBg: 'bg-sky-50 text-sky-900 border-sky-200',
+    iconTone: 'bg-sky-600 text-white',
   },
 ];
 
@@ -299,7 +299,7 @@ export default function Layout({
   };
 
   return (
-    <div className="min-h-screen bg-storybook-dots text-[#1E293B]">
+    <div className="min-h-screen bg-parent-canvas text-[#1E293B]">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -310,11 +310,11 @@ export default function Layout({
 
       {/* Clean Spacious Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-amber-200/80 flex flex-col transform transition-transform duration-200 ease-out lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200/80 flex flex-col transform transition-transform duration-200 ease-out lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 border-b border-amber-100 flex items-center justify-between shrink-0">
+        <div className="h-16 px-5 border-b border-slate-200/80 flex items-center justify-between shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -325,7 +325,7 @@ export default function Layout({
             title="Về trang chủ"
           >
             <PlayfulMascot
-              mood="shield"
+              mood="happy"
               size="sm"
               animate={false}
               className="group-hover:scale-105 transition-transform"
@@ -338,7 +338,7 @@ export default function Layout({
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1.5 rounded-xl text-slate-500 hover:bg-amber-50"
+            className="lg:hidden p-1.5 rounded-xl text-slate-500 hover:bg-sky-50"
             aria-label="Đóng menu"
           >
             <X className="w-5 h-5" />
@@ -360,7 +360,7 @@ export default function Layout({
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm border transition-all ${
                   isActive
                     ? `${item.activeBg} font-extrabold shadow-2xs`
-                    : 'border-transparent text-slate-600 font-bold hover:bg-amber-50/60 hover:text-slate-900'
+                    : 'border-transparent text-slate-600 font-bold hover:bg-sky-50/60 hover:text-slate-900'
                 }`}
               >
                 <span
@@ -372,7 +372,7 @@ export default function Layout({
                 </span>
                 <span className="flex-1 text-left truncate">{item.label}</span>
                 {item.id === 'overview' && pendingCount > 0 && (
-                  <span className="px-2 py-0.5 text-xs font-black rounded-full bg-amber-400 text-slate-950">
+                  <span className="px-2 py-0.5 text-xs font-black rounded-full bg-sky-600 text-white">
                     {pendingCount}
                   </span>
                 )}
@@ -388,9 +388,9 @@ export default function Layout({
                   setMobileMenuOpen(false);
                   onOpenChildView();
                 }}
-                className="w-full btn-toy flex items-center justify-center gap-2 px-3.5 py-3 bg-gradient-to-r from-amber-300 to-yellow-300 hover:from-amber-400 hover:to-yellow-400 border-amber-500 text-slate-950 text-sm"
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-3 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 rounded-2xl font-extrabold text-sm transition-colors"
               >
-                <Sparkles className="w-4 h-4 text-amber-800 shrink-0" />
+                <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
                 <span>Góc nhìn của Bé</span>
               </button>
             </div>
@@ -398,7 +398,7 @@ export default function Layout({
         </nav>
 
         {/* Subtle Sidebar Footer */}
-        <div className="p-3.5 border-t border-amber-100 bg-amber-50/30 space-y-2.5">
+        <div className="p-3.5 border-t border-slate-200/80 bg-slate-50/70 space-y-2.5">
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="min-w-0">
               <span className="block text-xs font-extrabold text-slate-800 truncate">
@@ -414,7 +414,7 @@ export default function Layout({
                 setMobileMenuOpen(false);
                 onLogout();
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-colors shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-600 text-xs font-bold transition-colors shrink-0"
               title="Đăng xuất"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -430,7 +430,7 @@ export default function Layout({
                 setMobileMenuOpen(false);
                 openTotpModal();
               }}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white hover:bg-sky-50 border border-sky-200/90 text-xs font-extrabold text-slate-800 transition-colors"
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white hover:bg-sky-50 border border-slate-200/90 text-xs font-extrabold text-slate-800 transition-colors"
             >
               <span className="inline-flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5 text-sky-600" />
@@ -466,24 +466,24 @@ export default function Layout({
       {/* Main Content Area */}
       <div className="lg:pl-64 min-h-screen flex flex-col">
         {/* Clean Minimal Top Bar */}
-        <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-amber-200/70">
+        <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 -ml-1 rounded-xl border border-amber-200 bg-amber-50 text-slate-800 hover:bg-amber-100 shrink-0"
+                className="lg:hidden p-2 -ml-1 rounded-xl border border-slate-200 bg-sky-50 text-slate-800 hover:bg-sky-100 shrink-0"
                 aria-label="Mở menu"
               >
                 <Menu className="w-5 h-5" />
               </button>
 
               {/* Compact Child Selector Pill */}
-              <div className="inline-flex items-center gap-2 bg-amber-50/70 border border-amber-200 rounded-2xl pl-2 pr-3 py-1.5 min-w-0 max-w-sm">
+              <div className="inline-flex items-center gap-2 bg-sky-50/70 border border-sky-200/90 rounded-2xl pl-2 pr-3 py-1.5 min-w-0 max-w-sm">
                 {activeChild ? (
                   <KidAvatar name={activeChild.name} size="sm" />
                 ) : (
-                  <Laptop className="w-4 h-4 text-sky-500 ml-1 shrink-0" />
+                  <Laptop className="w-4 h-4 text-sky-600 ml-1 shrink-0" />
                 )}
 
                 {activeDevice && (
@@ -532,7 +532,7 @@ export default function Layout({
                 type="button"
                 disabled={state.children.length === 0}
                 onClick={() => onOpenPairingModal(activeChild?.id)}
-                className="btn-toy inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm bg-sky-500 hover:bg-sky-600 border-sky-700 text-white disabled:opacity-50"
+                className="btn-toy inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm bg-sky-600 hover:bg-sky-700 border-sky-800 text-white disabled:opacity-50"
               >
                 <Plus className="w-4 h-4 shrink-0" />
                 <span>Ghép máy</span>
@@ -542,9 +542,9 @@ export default function Layout({
                 type="button"
                 disabled={!activeChild}
                 onClick={onOpenChildView}
-                className="lg:hidden btn-toy inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-amber-300 hover:bg-amber-400 border-amber-500 text-slate-950 disabled:opacity-50"
+                className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 rounded-2xl font-extrabold transition-colors disabled:opacity-50"
               >
-                <Sparkles className="w-4 h-4 text-amber-800 shrink-0" />
+                <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
                 <span>Góc Bé</span>
               </button>
             </div>
@@ -565,10 +565,10 @@ export default function Layout({
           aria-modal="true"
           aria-labelledby="pairing-modal-title"
         >
-          <div className="bg-white border-2 border-amber-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
-            <div className="px-6 py-4 bg-amber-50/60 border-b border-amber-100 flex items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
+            <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <PlayfulMascot mood="celebrate" size="sm" animate={false} />
+                <PlayfulMascot mood="happy" size="sm" animate={false} />
                 <h3 id="pairing-modal-title" className="text-base sm:text-lg font-black text-slate-900">
                   Ghép máy tính của Bé
                 </h3>
@@ -599,7 +599,7 @@ export default function Layout({
                         setCopiedCode(false);
                         setPairingFeedback(null);
                       }}
-                      className="w-full rounded-2xl border-2 border-slate-200 bg-amber-50/40 px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50/70 px-3 py-2.5 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-400"
                     >
                       {state.children.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -629,19 +629,19 @@ export default function Layout({
                 <button
                   type="submit"
                   disabled={pairingLoading}
-                  className="w-full btn-toy py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-sm"
+                  className="w-full btn-toy py-3 px-4 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-sm"
                 >
                   {pairingLoading ? 'Đang tạo mã...' : 'Lấy mã ghép máy'}
                 </button>
               </form>
 
               {generatedCode && (
-                <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 space-y-3">
+                <div className="rounded-2xl border-2 border-sky-200 bg-sky-50/60 p-4 space-y-3">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-extrabold text-slate-800">
                       Nhập mã này trên máy {generatedCode.deviceName}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full bg-amber-200 text-amber-950 font-mono font-black">
+                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-mono font-black">
                       {formatCountdown(countdownSec)}
                     </span>
                   </div>
@@ -665,7 +665,7 @@ export default function Layout({
                   <button
                     type="button"
                     onClick={handleCopyCode}
-                    className="w-full btn-toy inline-flex items-center justify-center gap-1.5 py-2 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 text-white text-xs"
+                    className="w-full btn-toy inline-flex items-center justify-center gap-1.5 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs"
                   >
                     {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedCode ? 'Đã sao chép mã!' : 'Sao chép mã'}</span>
@@ -736,10 +736,10 @@ export default function Layout({
           aria-modal="true"
           aria-labelledby="totp-modal-title"
         >
-          <div className="bg-white border-2 border-sky-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
             <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="w-9 h-9 rounded-2xl bg-sky-500 text-white flex items-center justify-center shrink-0">
+                <span className="w-9 h-9 rounded-2xl bg-sky-600 text-white flex items-center justify-center shrink-0">
                   <ShieldCheck className="w-5 h-5" />
                 </span>
                 <div>
@@ -945,7 +945,7 @@ export default function Layout({
                     <button
                       type="submit"
                       disabled={totpLoading}
-                      className="w-full btn-toy inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-60 text-white text-sm"
+                      className="w-full btn-toy inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-sm"
                     >
                       {totpLoading && <Loader2 className="w-4 h-4 animate-spin" />}
                       <span>Xác nhận kích hoạt 2FA</span>
@@ -961,7 +961,7 @@ export default function Layout({
                     type="button"
                     disabled={totpLoading}
                     onClick={handleStartEnrollTotp}
-                    className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-sm"
+                    className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-sm"
                   >
                     {totpLoading ? (
                       <Loader2 className="w-4 h-4 animate-spin" />

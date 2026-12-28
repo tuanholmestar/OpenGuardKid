@@ -150,13 +150,13 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
     <div className="space-y-5">
       {/* Top Bar: 2 Clean Sub-Tabs (Thống kê | Nhật ký) + Context Action */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1.5 rounded-2xl bg-white border-2 border-amber-200 shadow-2xs">
+        <div className="inline-flex p-1.5 rounded-2xl bg-white border border-slate-200/90 shadow-2xs">
           <button
             type="button"
             onClick={() => setSubTab('stats')}
             className={`inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'stats'
-                ? 'bg-purple-600 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -169,7 +169,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
             onClick={() => setSubTab('logs')}
             className={`inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-black transition-all ${
               subTab === 'logs'
-                ? 'bg-purple-600 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -184,7 +184,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
               type="button"
               disabled={exportingType !== null}
               onClick={() => handleExport('csv')}
-              className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 border-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm"
+              className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs sm:text-sm"
             >
               {exportingType === 'csv' ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -255,7 +255,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
       {subTab === 'stats' && (
         <div className="space-y-5">
           {/* 7-Day Usage Chart */}
-          <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h1 className="text-lg sm:text-xl font-black text-slate-900">
@@ -267,19 +267,19 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
               </div>
               <div className="flex items-center gap-3 text-xs font-bold text-slate-600">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3 h-3 rounded-sm bg-sky-500 inline-block" />
+                  <span className="w-3 h-3 rounded-sm bg-sky-600 inline-block" />
                   Đã dùng
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-4 h-0.5 bg-amber-500 inline-block" />
+                  <span className="w-4 h-0.5 bg-slate-500 inline-block" />
                   Hạn mức
                 </span>
               </div>
             </div>
 
             {!report.dailyUsage || report.dailyUsage.length === 0 ? (
-              <div className="h-44 sm:h-52 w-full rounded-2xl border-2 border-dashed border-amber-200 bg-amber-50/40 flex flex-col items-center justify-center text-center px-4 space-y-1.5">
-                <BarChart3 className="w-7 h-7 text-amber-400" />
+              <div className="h-44 sm:h-52 w-full rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60 flex flex-col items-center justify-center text-center px-4 space-y-1.5">
+                <BarChart3 className="w-7 h-7 text-sky-400" />
                 <p className="text-xs sm:text-sm font-extrabold text-slate-700">
                   Chưa có dữ liệu thời gian dùng máy trong 7 ngày qua.
                 </p>
@@ -301,7 +301,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                       contentStyle={{
                         backgroundColor: '#FFFFFF',
                         borderRadius: '14px',
-                        border: '1px solid #FDE68A',
+                        border: '1px solid #BAE6FD',
                         fontSize: '12px',
                         fontWeight: 700,
                       }}
@@ -309,7 +309,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                     <Bar
                       dataKey="minutes"
                       name="Đã dùng (phút)"
-                      fill="#0EA5E9"
+                      fill="#0284C7"
                       radius={[8, 8, 0, 0]}
                       maxBarSize={38}
                     />
@@ -317,7 +317,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                       type="monotone"
                       dataKey="limit"
                       name="Hạn mức (phút)"
-                      stroke="#F59E0B"
+                      stroke="#64748B"
                       strokeWidth={2.5}
                       strokeDasharray="5 4"
                       dot={false}
@@ -330,7 +330,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
 
           {/* Top Apps & Top Domains Side-by-Side */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <section className="bg-white border-2 border-sky-200/80 rounded-3xl shadow-storybook p-5 space-y-3.5">
+            <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-3.5">
               <h2 className="text-base font-black text-slate-900">Ứng dụng dùng nhiều</h2>
 
               {report.topApps.length === 0 ? (
@@ -349,7 +349,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                       </div>
                       <div className="w-full h-2 bg-sky-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-sky-500 rounded-full"
+                          className="h-full bg-sky-600 rounded-full"
                           style={{ width: `${Math.round((item.minutes / maxAppMin) * 100)}%` }}
                         />
                       </div>
@@ -359,7 +359,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
               )}
             </section>
 
-            <section className="bg-white border-2 border-emerald-200/80 rounded-3xl shadow-storybook p-5 space-y-3.5">
+            <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-3.5">
               <h2 className="text-base font-black text-slate-900">Trang web ghé thăm</h2>
 
               {report.topDomains.length === 0 ? (
@@ -378,9 +378,9 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
                           {dom.unit === 'queries' ? `${dom.minutes} lượt` : `${dom.minutes}p`}
                         </span>
                       </div>
-                      <div className="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">
+                      <div className="w-full h-2 bg-sky-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-emerald-500 rounded-full"
+                          className="h-full bg-sky-400 rounded-full"
                           style={{ width: `${Math.round((dom.minutes / maxDomMin) * 100)}%` }}
                         />
                       </div>
@@ -397,7 +397,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
       {subTab === 'logs' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* Recent Activity Timeline */}
-          <section className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-5 space-y-4">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h2 className="text-base font-black text-slate-900">Hoạt động trên máy</h2>
               <div className="flex items-center gap-1.5">
@@ -482,7 +482,7 @@ export default function ReportsAndAudit({ activeChild, activeDevice, auditLogs, 
           </section>
 
           {/* Clean Changes Timeline (Audit Log) */}
-          <section className="bg-white border-2 border-purple-200/80 rounded-3xl shadow-storybook p-5 space-y-4">
+          <section className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-5 space-y-4">
             <h2 className="text-base font-black text-slate-900">Lịch sử thay đổi cài đặt</h2>
 
             {auditLogs.length === 0 ? (

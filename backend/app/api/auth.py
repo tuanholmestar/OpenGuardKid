@@ -168,16 +168,20 @@ def require_csrf_or_origin(
         if not validate_origin(request, ALLOWED_ORIGINS):
             raise HTTPException(status_code=403, detail="Invalid origin")
     
-    # For authenticated requests, also require CSRF token
+    # Only enforce session CSRF when the browser actually holds a valid active session.
+    # Stale, expired, or revoked HttpOnly ogk_session cookies (which JS cannot clear)
+    # must not permanently lock users out of /auth/login or /auth/register; Origin
+    # validation above still protects unauthenticated login/register requests.
     if session_token:
         auth_service = AuthService(db)
         parent = auth_service.get_current_user(session_token)
-        if parent and getattr(parent, "role", "parent") == "child-view":
-            raise HTTPException(status_code=403, detail="Child view cannot modify data")
-        if not csrf_token:
-            raise HTTPException(status_code=403, detail="CSRF token required")
-        if not validate_csrf_token(db, session_token, csrf_token):
-            raise HTTPException(status_code=403, detail="Invalid CSRF token")
+        if parent is not None:
+            if getattr(parent, "role", "parent") == "child-view":
+                raise HTTPException(status_code=403, detail="Child view cannot modify data")
+            if not csrf_token:
+                raise HTTPException(status_code=403, detail="CSRF token required")
+            if not validate_csrf_token(db, session_token, csrf_token):
+                raise HTTPException(status_code=403, detail="Invalid CSRF token")
 
 
 @router.post(

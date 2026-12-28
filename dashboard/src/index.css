@@ -32,6 +32,20 @@
     background: linear-gradient(180deg, #E0F2FE 0%, #FEF9C3 46%, #FFFDF7 100%);
   }
 
+  /* Calm sky-white dotted canvas for Parent Dashboard (shared DNA with Child View) */
+  .bg-parent-canvas {
+    background-color: #F8FBFF;
+    background-image:
+      radial-gradient(at 15% 0%, rgba(224, 242, 254, 0.7) 0px, transparent 52%),
+      radial-gradient(rgba(148, 163, 184, 0.24) 1.25px, transparent 1.25px);
+    background-size: 100% 100%, 24px 24px;
+  }
+
+  /* Calm sky-to-white hero gradient for Parent Landing & Auth */
+  .bg-parent-hero {
+    background: linear-gradient(180deg, #E0F2FE 0%, #F0F9FF 48%, #F8FBFF 100%);
+  }
+
   /* Cohesive storybook surface card */
   .card-story {
     @apply bg-white rounded-3xl border-2 border-amber-100/90 shadow-storybook;
@@ -43,22 +57,22 @@
   }
 }
 
-/* Pastel custom scrollbar for 7x48 matrix on mobile & desktop */
+/* Calm sky custom scrollbar for 7x48 matrix on mobile & desktop */
 .matrix-scroll::-webkit-scrollbar {
   height: 10px;
 }
 
 .matrix-scroll::-webkit-scrollbar-track {
-  background: #FEF3C7;
+  background: #F1F5F9;
   border-radius: 9999px;
 }
 
 .matrix-scroll::-webkit-scrollbar-thumb {
-  background: #93C5FD;
+  background: #7DD3FC;
   border-radius: 9999px;
-  border: 2px solid #FEF3C7;
+  border: 2px solid #F1F5F9;
 }
 
 .matrix-scroll::-webkit-scrollbar-thumb:hover {
-  background: #60A5FA;
+  background: #38BDF8;
 }

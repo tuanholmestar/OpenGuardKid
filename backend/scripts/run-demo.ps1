@@ -139,20 +139,24 @@ if ($ResetDb) {
 
 Push-Location $RepoRoot
 try {
-    # 2. Ensure real Ed25519 keys & AES-GCM encryption key exist in process env (and gitignored backend/.env)
-    if ([string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PRIVATE_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PUBLIC_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:OGK_AES_GCM_KEY)) {
-        Write-Host "[2/5] Provisioning local demo Ed25519 & AES-GCM keys into gitignored backend\.env..." -ForegroundColor Yellow
+    # 2. Ensure real Ed25519 keys, AES-GCM encryption key & event blind index key exist in process env (and gitignored backend/.env)
+    if ([string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PRIVATE_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:POLICY_ED25519_PUBLIC_KEY_B64) -or [string]::IsNullOrWhiteSpace($env:OGK_AES_GCM_KEY) -or [string]::IsNullOrWhiteSpace($env:OGK_EVENT_SUBJECT_BLIND_INDEX_KEY)) {
+        Write-Host "[2/5] Provisioning local demo Ed25519, AES-GCM & blind-index keys into gitignored backend\.env..." -ForegroundColor Yellow
         & $Python -m backend.scripts.seed_demo --keys-only --env-file $EnvFile | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to generate local demo keys."
         }
         Import-DotEnv -Path $EnvFile -Overwrite
     } else {
-        Write-Host "[2/5] Real Ed25519 & AES-GCM keys detected in environment." -ForegroundColor Green
+        Write-Host "[2/5] Real Ed25519, AES-GCM & blind-index keys detected in environment." -ForegroundColor Green
     }
 
     if ([string]::IsNullOrWhiteSpace($env:OGK_AES_GCM_KEY)) {
         throw "OGK_AES_GCM_KEY is still unset after key provisioning."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($env:OGK_EVENT_SUBJECT_BLIND_INDEX_KEY)) {
+        throw "OGK_EVENT_SUBJECT_BLIND_INDEX_KEY is still unset after key provisioning."
     }
 
     if ([string]::IsNullOrWhiteSpace($env:POLICY_SIGNING_KEY_ID)) {

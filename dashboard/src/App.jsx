@@ -143,9 +143,9 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-kid-sky relative flex items-center justify-center p-6 overflow-hidden">
+      <div className="min-h-screen bg-parent-hero relative flex items-center justify-center p-6 overflow-hidden">
         <FloatingClouds />
-        <div className="relative z-10 bg-white/95 border-2 border-amber-200 rounded-3xl px-8 py-7 shadow-storybook max-w-sm w-full text-center space-y-3">
+        <div className="relative z-10 bg-white/95 border border-slate-200/90 rounded-3xl px-8 py-7 shadow-storybook max-w-sm w-full text-center space-y-3">
           <div className="flex justify-center">
             <PlayfulMascot mood="happy" size="lg" />
           </div>
@@ -163,9 +163,9 @@ export default function App() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-storybook-dots relative flex items-center justify-center p-6 overflow-hidden">
+      <div className="min-h-screen bg-parent-canvas relative flex items-center justify-center p-6 overflow-hidden">
         <FloatingClouds />
-        <div className="relative z-10 bg-white border-2 border-rose-200 rounded-3xl p-7 max-w-md w-full text-center space-y-4 shadow-storybook">
+        <div className="relative z-10 bg-white border border-rose-200 rounded-3xl p-7 max-w-md w-full text-center space-y-4 shadow-storybook">
           <div className="flex justify-center">
             <PlayfulMascot mood="sleepy" size="lg" />
           </div>
@@ -180,7 +180,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="btn-toy inline-flex items-center gap-2 px-5 py-2.5 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-sm"
+            className="btn-toy inline-flex items-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-sm"
           >
             <RefreshCw className="w-4 h-4" />
             <span>Thử kết nối lại</span>
@@ -303,9 +303,9 @@ export default function App() {
     >
       {activeTab === "children" || !activeChild ? (
         activeTab !== "children" && !activeChild ? (
-          <div className="bg-white border-2 border-dashed border-amber-300 rounded-3xl p-8 sm:p-10 text-center space-y-4 shadow-storybook max-w-lg mx-auto">
+          <div className="bg-white border-2 border-dashed border-sky-200 rounded-3xl p-8 sm:p-10 text-center space-y-4 shadow-storybook max-w-lg mx-auto">
             <div className="flex justify-center">
-              <PlayfulMascot mood="wave" size="lg" />
+              <PlayfulMascot mood="happy" size="lg" />
             </div>
             <div className="space-y-1.5">
               <h2 className="text-lg sm:text-xl font-black text-slate-900">
@@ -318,7 +318,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab("children")}
-              className="btn-toy inline-flex items-center gap-2 px-5 py-3 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-sm shadow-sm"
+              className="btn-toy inline-flex items-center gap-2 px-5 py-3 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-sm shadow-sm"
             >
               <UserPlus className="w-4 h-4" />
               <span>Thêm hồ sơ Bé</span>

@@ -814,6 +814,53 @@ class TestCSRFAndOriginEnforcement:
         # Confirm none of the rejected 403 probes mutated or revoked the parent session
         assert ca.get("/auth/me").status_code == 200
 
+    def test_stale_session_cookie_does_not_block_login(self, client):
+        """An expired/revoked HttpOnly ogk_session cookie must not lock users out of /auth/login."""
+        email = "stale-cookie-parent@example.com"
+        password = "StrongPassword123!"
+        reg = client.post(
+            "/auth/register",
+            json={
+                "full_name": "Stale Cookie Parent",
+                "email": email,
+                "password": password,
+                "confirm_password": password,
+                "consent_accepted": True,
+            },
+            headers={"Origin": ALLOWED_ORIGIN},
+        )
+        assert reg.status_code == 201, reg.text
+
+        stale_client = TestClient(backend_app)
+        stale_client.cookies.set("ogk_session", "stale-expired-or-revoked-session-token")
+        stale_client.cookies.set("ogk_csrf", "stale-csrf-token")
+
+        # Evil Origin with stale cookie must STILL be rejected with 403
+        bad_origin = stale_client.post(
+            "/auth/login",
+            json={"email": email, "password": password},
+            headers={"Origin": "https://evil.example", "X-CSRF-Token": "stale-csrf-token"},
+        )
+        assert bad_origin.status_code == 403
+
+        # Valid Origin with stale cookie must succeed and issue fresh cookies
+        ok_resp = stale_client.post(
+            "/auth/login",
+            json={"email": email, "password": password},
+            headers={"Origin": ALLOWED_ORIGIN, "X-CSRF-Token": "stale-csrf-token"},
+        )
+        assert ok_resp.status_code == 200, ok_resp.text
+        assert stale_client.get("/auth/me").status_code == 200
+
+        # Once authenticated with a VALID session, missing/invalid CSRF on /auth/login still returns 403
+        active_bad_csrf = stale_client.post(
+            "/auth/login",
+            json={"email": email, "password": password},
+            headers={"Origin": ALLOWED_ORIGIN, "X-CSRF-Token": "wrong-csrf"},
+        )
+        assert active_bad_csrf.status_code == 403
+        stale_client.close()
+
 
 class TestPairingReplayExpiryAndLockout:
     """Negative tests for pairing code reuse (422), expiry (410), and brute-force lockout (422)."""

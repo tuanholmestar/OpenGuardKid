@@ -256,7 +256,7 @@ export default function ChildrenAndDevices({
         <button
           type="button"
           onClick={openCreateChild}
-          className="btn-toy inline-flex items-center gap-1.5 px-4 py-2.5 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs sm:text-sm"
+          className="btn-toy inline-flex items-center gap-1.5 px-4 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm"
         >
           <UserPlus className="w-4 h-4" />
           <span>+ Thêm Bé</span>
@@ -293,9 +293,9 @@ export default function ChildrenAndDevices({
 
       {/* Clean Grid of Child Cards */}
       {state.children.length === 0 ? (
-        <div className="bg-white border-2 border-dashed border-amber-300 rounded-3xl p-8 text-center space-y-4 shadow-storybook">
+        <div className="bg-white border-2 border-dashed border-sky-200 rounded-3xl p-8 text-center space-y-4 shadow-storybook">
           <div className="flex justify-center">
-            <PlayfulMascot mood="wave" size="md" />
+            <PlayfulMascot mood="happy" size="md" />
           </div>
           <div className="space-y-1">
             <h2 className="text-base sm:text-lg font-black text-slate-900">
@@ -308,7 +308,7 @@ export default function ChildrenAndDevices({
           <button
             type="button"
             onClick={openCreateChild}
-            className="btn-toy inline-flex items-center gap-2 px-5 py-2.5 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-sm"
+            className="btn-toy inline-flex items-center gap-2 px-5 py-2.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-sm"
           >
             <UserPlus className="w-4 h-4" />
             <span>+ Thêm Bé</span>
@@ -326,10 +326,10 @@ export default function ChildrenAndDevices({
             return (
               <div
                 key={child.id}
-                className={`bg-white rounded-3xl p-5 sm:p-6 shadow-storybook border-2 transition-all flex flex-col justify-between gap-4 ${
+                className={`bg-white rounded-3xl p-5 sm:p-6 shadow-storybook border transition-all flex flex-col justify-between gap-4 ${
                   isCurrent
-                    ? 'border-sky-400 ring-2 ring-sky-100'
-                    : 'border-amber-200/90 hover:border-sky-300'
+                    ? 'border-sky-500 ring-2 ring-sky-100'
+                    : 'border-slate-200/90 hover:border-sky-300'
                 }`}
               >
                 <div className="space-y-4">
@@ -377,9 +377,9 @@ export default function ChildrenAndDevices({
                   </div>
 
                   {/* Mini Progress Bar */}
-                  <div className="w-full h-2.5 bg-amber-100 rounded-full overflow-hidden">
+                  <div className="w-full h-2.5 bg-sky-100 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-emerald-400 to-sky-500 rounded-full"
+                      className="h-full bg-sky-500 rounded-full"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
@@ -403,8 +403,8 @@ export default function ChildrenAndDevices({
                               key={dev.id}
                               className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2 ${
                                 isSelectedDev
-                                  ? 'bg-sky-50/60 border-sky-200'
-                                  : 'bg-[#FFFDF7] border-amber-100'
+                                  ? 'bg-sky-50/70 border-sky-200'
+                                  : 'bg-slate-50/70 border-slate-200/80'
                               }`}
                             >
                               <button
@@ -478,18 +478,18 @@ export default function ChildrenAndDevices({
                     <button
                       type="button"
                       onClick={() => onOpenPairingModal(child.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-slate-900 text-xs font-extrabold transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-50 hover:bg-sky-50 border border-slate-200 hover:border-sky-200 text-slate-800 text-xs font-extrabold transition-colors"
                     >
-                      <Plus className="w-3.5 h-3.5 text-amber-700" />
+                      <Plus className="w-3.5 h-3.5 text-sky-600" />
                       <span>+ Ghép máy</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openChildViewModal(child)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-950 text-xs font-extrabold transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-slate-50 hover:bg-sky-50 border border-slate-200 hover:border-sky-200 text-slate-800 text-xs font-extrabold transition-colors"
                     >
-                      <UserCheck className="w-3.5 h-3.5 text-purple-600" />
+                      <UserCheck className="w-3.5 h-3.5 text-sky-600" />
                       <span>Tài khoản xem của Bé</span>
                     </button>
                   </div>
@@ -498,7 +498,7 @@ export default function ChildrenAndDevices({
                     <button
                       type="button"
                       onClick={() => onSelectContext(child.id, child.devices[0]?.id || null)}
-                      className="btn-toy px-4 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs"
+                      className="btn-toy px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs"
                     >
                       Chọn hồ sơ
                     </button>
@@ -506,7 +506,7 @@ export default function ChildrenAndDevices({
                     <button
                       type="button"
                       onClick={() => onNavigateTab('schedule')}
-                      className="px-3.5 py-2 rounded-2xl bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-extrabold transition-colors"
+                      className="px-3.5 py-2 rounded-2xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-extrabold transition-colors"
                     >
                       Chỉnh lịch
                     </button>
@@ -525,8 +525,8 @@ export default function ChildrenAndDevices({
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border-2 border-amber-200 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-pop-in">
-            <div className="px-6 py-4 bg-amber-50/60 border-b border-amber-100 flex items-center justify-between">
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-pop-in">
+            <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <KidAvatar name={childName || 'Bé'} size="sm" />
                 <h3 className="text-base font-black text-slate-900">
@@ -591,7 +591,7 @@ export default function ChildrenAndDevices({
                 <button
                   type="submit"
                   disabled={childSaving}
-                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-xs sm:text-sm"
+                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs sm:text-sm"
                 >
                   {childSaving && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>Lưu</span>
@@ -645,7 +645,7 @@ export default function ChildrenAndDevices({
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border-2 border-sky-200 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-pop-in">
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-pop-in">
             <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between">
               <h3 className="text-base font-black text-slate-900">Đổi tên máy tính</h3>
               <button
@@ -682,7 +682,7 @@ export default function ChildrenAndDevices({
                 <button
                   type="submit"
                   disabled={renameLoading}
-                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs sm:text-sm"
+                  className="btn-toy inline-flex items-center gap-1.5 px-5 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm"
                 >
                   {renameLoading && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>Lưu</span>
@@ -737,15 +737,15 @@ export default function ChildrenAndDevices({
           aria-modal="true"
           aria-labelledby="child-view-modal-title"
         >
-          <div className="bg-white border-2 border-purple-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
-            <div className="px-6 py-4 bg-purple-50/70 border-b border-purple-100 flex items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden animate-pop-in">
+            <div className="px-6 py-4 bg-sky-50/70 border-b border-sky-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <KidAvatar name={cvModalChild.name} size="sm" />
                 <div className="min-w-0">
                   <h3 id="child-view-modal-title" className="text-base font-black text-slate-900 truncate">
                     Tài khoản xem của {cvModalChild.name}
                   </h3>
-                  <p className="text-[11px] font-bold text-purple-800">
+                  <p className="text-[11px] font-bold text-sky-800">
                     Chỉ xem thời gian, nhiệm vụ &amp; lịch sử minh bạch
                   </p>
                 </div>
@@ -791,7 +791,7 @@ export default function ChildrenAndDevices({
                     setCvShowForm((prev) => !prev);
                     setCvError('');
                   }}
-                  className="btn-toy inline-flex items-center gap-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 border-purple-800 text-white text-xs"
+                  className="btn-toy inline-flex items-center gap-1 px-3 py-1.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{cvShowForm ? 'Đóng biểu mẫu' : 'Tạo tài khoản'}</span>
@@ -801,7 +801,7 @@ export default function ChildrenAndDevices({
               {cvShowForm && (
                 <form
                   onSubmit={handleCreateChildViewAccount}
-                  className="rounded-2xl border-2 border-purple-200 bg-purple-50/40 p-4 space-y-3 animate-pop-in"
+                  className="rounded-2xl border border-sky-200 bg-sky-50/50 p-4 space-y-3 animate-pop-in"
                 >
                   <div>
                     <label className="block text-xs font-extrabold text-slate-700 mb-1">
@@ -813,7 +813,7 @@ export default function ChildrenAndDevices({
                       value={cvEmail}
                       onChange={(e) => setCvEmail(e.target.value)}
                       placeholder="beminh@example.com"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-purple-400"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                   </div>
 
@@ -827,7 +827,7 @@ export default function ChildrenAndDevices({
                       value={cvFullName}
                       onChange={(e) => setCvFullName(e.target.value)}
                       placeholder={`Góc xem ${cvModalChild.name}`}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-purple-400"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
                     />
                   </div>
 
@@ -844,7 +844,7 @@ export default function ChildrenAndDevices({
                         value={cvPassword}
                         onChange={(e) => setCvPassword(e.target.value)}
                         placeholder="Ít nhất 10 ký tự..."
-                        className="w-full rounded-xl border border-slate-200 bg-white pl-3 pr-10 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-purple-400"
+                        className="w-full rounded-xl border border-slate-200 bg-white pl-3 pr-10 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-sky-400"
                       />
                       <button
                         type="button"
@@ -868,7 +868,7 @@ export default function ChildrenAndDevices({
                     <button
                       type="submit"
                       disabled={cvSubmitting}
-                      className="btn-toy inline-flex items-center gap-1.5 px-4 py-1.5 bg-purple-600 hover:bg-purple-700 border-purple-800 disabled:opacity-60 text-white text-xs"
+                      className="btn-toy inline-flex items-center gap-1.5 px-4 py-1.5 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-xs"
                     >
                       {cvSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                       <span>Tạo ngay</span>
@@ -879,7 +879,7 @@ export default function ChildrenAndDevices({
 
               {cvLoading ? (
                 <div className="py-6 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-purple-600" />
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
                   <span>Đang tải danh sách...</span>
                 </div>
               ) : cvAccounts.length === 0 ? (
@@ -891,7 +891,7 @@ export default function ChildrenAndDevices({
                   {cvAccounts.map((acc) => (
                     <div
                       key={acc.id}
-                      className="rounded-2xl border border-amber-100 bg-[#FFFDF7] px-3.5 py-3 flex items-center justify-between gap-2.5"
+                      className="rounded-2xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-3 flex items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">

@@ -77,20 +77,20 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
   };
 
   return (
-    <div className="min-h-screen bg-kid-sky relative text-[#1E293B] flex flex-col items-center justify-center p-4 sm:p-6 overflow-hidden">
+    <div className="min-h-screen bg-parent-hero relative text-[#1E293B] flex flex-col items-center justify-center p-4 sm:p-6 overflow-hidden">
       <FloatingClouds />
 
       <div className="relative z-10 max-w-sm w-full space-y-4">
         <button
           type="button"
           onClick={onGoLanding}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-white/90 border border-amber-200 text-xs font-extrabold text-slate-700 hover:bg-white transition-colors"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-white/90 border border-slate-200 text-xs font-extrabold text-slate-700 hover:bg-white transition-colors"
         >
           <ArrowLeft className="w-4 h-4 text-sky-600" />
           <span>Trang chủ</span>
         </button>
 
-        <div className="bg-white border-2 border-amber-200 rounded-3xl shadow-storybook p-6 sm:p-7 space-y-5">
+        <div className="bg-white border border-slate-200/90 rounded-3xl shadow-storybook p-6 sm:p-7 space-y-5">
           <div className="text-center space-y-2">
             <div className="flex justify-center">
               <PlayfulMascot mood="happy" size="md" />
@@ -198,7 +198,7 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
             <button
               type="submit"
               disabled={loading || demoLoading}
-              className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-500 hover:bg-sky-600 border-sky-700 disabled:opacity-60 text-white text-sm"
+              className="w-full btn-toy inline-flex items-center justify-center gap-2 py-3 px-4 bg-sky-600 hover:bg-sky-700 border-sky-800 disabled:opacity-60 text-white text-sm"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
               <span>{loading ? 'Đang đăng nhập...' : 'Đăng nhập'}</span>
@@ -209,12 +209,12 @@ export default function LoginPage({ notice = '', onGoLanding, onGoRegister, onLo
             type="button"
             disabled={loading || demoLoading}
             onClick={handleDemoQuickLogin}
-            className="w-full btn-toy inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-100 hover:bg-amber-200 border-amber-300 disabled:opacity-60 text-amber-950 text-xs sm:text-sm"
+            className="w-full btn-toy inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-50 hover:bg-sky-100 border-sky-200 disabled:opacity-60 text-sky-900 text-xs sm:text-sm"
           >
             {demoLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin text-amber-700" />
+              <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
             ) : (
-              <Sparkles className="w-4 h-4 text-amber-600" />
+              <Sparkles className="w-4 h-4 text-sky-600" />
             )}
             <span>Dùng thử tài khoản Demo</span>
           </button>

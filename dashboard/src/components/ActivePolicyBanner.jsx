@@ -50,7 +50,7 @@ export default function ActivePolicyBanner({ activeChild, activeDevice }) {
     (version == null || activeDevice.policyVersion === version);
 
   return (
-    <div className="rounded-2xl border border-emerald-200/90 bg-white/95 px-4 py-2.5 shadow-xs">
+    <div className="rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-2.5 shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           {isActive ? (
@@ -105,25 +105,25 @@ export default function ActivePolicyBanner({ activeChild, activeDevice }) {
       {expanded && (
         <div className="mt-3 pt-3 border-t border-slate-100 space-y-2.5 text-xs">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div className="rounded-xl bg-amber-50/70 px-3 py-2">
+            <div className="rounded-xl bg-sky-50/60 border border-sky-100 px-3 py-2">
               <span className="text-slate-500 font-semibold block">Hạn mức ngày</span>
               <strong className="text-slate-900 font-extrabold">
                 {activeChild.schedule.weekdayLimitMin}p / {activeChild.schedule.weekendLimitMin}p
               </strong>
             </div>
-            <div className="rounded-xl bg-sky-50/70 px-3 py-2">
+            <div className="rounded-xl bg-sky-50/60 border border-sky-100 px-3 py-2">
               <span className="text-slate-500 font-semibold block">Khung giờ mở</span>
               <strong className="text-slate-900 font-extrabold">
                 {(allowedSlots * 0.5).toFixed(1).replace('.0', '')} giờ/tuần
               </strong>
             </div>
-            <div className="rounded-xl bg-purple-50/70 px-3 py-2">
+            <div className="rounded-xl bg-sky-50/60 border border-sky-100 px-3 py-2">
               <span className="text-slate-500 font-semibold block">Ứng dụng chặn</span>
               <strong className="text-slate-900 font-extrabold">
                 {blockedAppsCount} / {activeChild.apps.length}
               </strong>
             </div>
-            <div className="rounded-xl bg-emerald-50/70 px-3 py-2">
+            <div className="rounded-xl bg-sky-50/60 border border-sky-100 px-3 py-2">
               <span className="text-slate-500 font-semibold block">Lọc web</span>
               <strong className="text-slate-900 font-extrabold">
                 Chặn {blockedCatsCount}/6 nhóm · SafeSearch {activeChild.safeSearchEnabled ? 'Bật' : 'Tắt'}

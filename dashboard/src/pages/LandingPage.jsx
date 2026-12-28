@@ -16,19 +16,19 @@ import PlayfulMascot, { FloatingClouds } from '../components/PlayfulMascot';
 const FEATURES = [
   {
     icon: Clock,
-    tone: 'bg-amber-100 text-amber-700 border-amber-200',
+    tone: 'bg-sky-50 text-sky-600 border-sky-200',
     title: 'Hẹn giờ học & chơi',
     desc: 'Đặt lịch dùng máy nhẹ nhàng, tự động nhắc bé nghỉ mắt đúng giờ.',
   },
   {
     icon: ShieldCheck,
-    tone: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    tone: 'bg-sky-50 text-sky-600 border-sky-200',
     title: 'Chặn web xấu tự động',
     desc: 'Lọc trang web không phù hợp và giữ tìm kiếm luôn an toàn cho trẻ.',
   },
   {
     icon: MessageCircleHeart,
-    tone: 'bg-sky-100 text-sky-700 border-sky-200',
+    tone: 'bg-sky-50 text-sky-600 border-sky-200',
     title: 'Bé xin thêm giờ dễ dàng',
     desc: 'Con gửi lời nhắn ngay trên máy, Bố/Mẹ đồng ý chỉ với 1 chạm.',
   },
@@ -68,14 +68,14 @@ export default function LandingPage({
   };
 
   return (
-    <div className="min-h-screen bg-kid-sky relative text-[#1E293B] flex flex-col overflow-x-hidden">
+    <div className="min-h-screen bg-parent-hero relative text-[#1E293B] flex flex-col overflow-x-hidden">
       <FloatingClouds />
 
       {/* Clean Header */}
-      <header className="relative z-20 bg-white/85 backdrop-blur-md border-b border-amber-200/80">
+      <header className="relative z-20 bg-white/85 backdrop-blur-md border-b border-slate-200/80">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <PlayfulMascot mood="shield" size="sm" animate={false} />
+            <PlayfulMascot mood="happy" size="sm" animate={false} />
             <span className="text-base sm:text-lg font-black tracking-tight text-slate-900">
               OpenGuard Kids
             </span>
@@ -87,7 +87,7 @@ export default function LandingPage({
                 <button
                   type="button"
                   onClick={onGoDashboard}
-                  className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs sm:text-sm"
+                  className="btn-toy inline-flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm"
                 >
                   <span>Bảng điều khiển{parentName ? ` (${parentName})` : ''}</span>
                   <ArrowRight className="w-4 h-4" />
@@ -95,7 +95,7 @@ export default function LandingPage({
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="p-2 rounded-2xl bg-white border-2 border-rose-200 hover:bg-rose-50 text-rose-700 transition-colors"
+                  className="p-2 rounded-2xl bg-white border border-slate-200 hover:bg-rose-50 hover:border-rose-200 text-slate-600 hover:text-rose-700 transition-colors"
                   title="Đăng xuất"
                   aria-label="Đăng xuất"
                 >
@@ -107,14 +107,14 @@ export default function LandingPage({
                 <button
                   type="button"
                   onClick={onGoLogin}
-                  className="px-4 py-2 rounded-2xl bg-white hover:bg-amber-50 border-2 border-slate-200 text-slate-800 text-xs sm:text-sm font-extrabold transition-colors"
+                  className="px-4 py-2 rounded-2xl bg-white hover:bg-sky-50 border border-slate-200 text-slate-800 text-xs sm:text-sm font-extrabold transition-colors"
                 >
                   Đăng nhập
                 </button>
                 <button
                   type="button"
                   onClick={onGoRegister}
-                  className="btn-toy px-4 py-2 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-xs sm:text-sm"
+                  className="btn-toy px-4 py-2 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-xs sm:text-sm"
                 >
                   Đăng ký
                 </button>
@@ -129,7 +129,7 @@ export default function LandingPage({
         {/* Hero */}
         <section className="text-center max-w-2xl mx-auto space-y-5">
           <div className="flex justify-center">
-            <PlayfulMascot mood="wave" size="xl" />
+            <PlayfulMascot mood="happy" size="xl" />
           </div>
 
           <h1 className="text-3xl sm:text-5xl font-black text-slate-900 tracking-tight leading-tight">
@@ -146,7 +146,7 @@ export default function LandingPage({
               <button
                 type="button"
                 onClick={onGoDashboard}
-                className="btn-toy inline-flex items-center gap-2 px-7 py-3.5 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-base shadow-sm"
+                className="btn-toy inline-flex items-center gap-2 px-7 py-3.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-base shadow-sm"
               >
                 <span>Mở bảng điều khiển</span>
                 <ArrowRight className="w-5 h-5" />
@@ -157,16 +157,16 @@ export default function LandingPage({
                   type="button"
                   disabled={demoLoading}
                   onClick={handleQuickDemo}
-                  className="btn-toy inline-flex items-center gap-2 px-6 py-3.5 bg-amber-400 hover:bg-amber-500 border-amber-600 text-slate-950 text-sm sm:text-base shadow-sm"
+                  className="btn-toy inline-flex items-center gap-2 px-6 py-3.5 bg-white hover:bg-sky-50 border-sky-300 text-sky-900 text-sm sm:text-base shadow-sm"
                 >
-                  <Sparkles className="w-5 h-5 text-amber-900" />
+                  <Sparkles className="w-5 h-5 text-sky-600" />
                   <span>{demoLoading ? 'Đang mở...' : 'Dùng thử ngay (Demo)'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={onGoRegister}
-                  className="btn-toy inline-flex items-center gap-2 px-6 py-3.5 bg-sky-500 hover:bg-sky-600 border-sky-700 text-white text-sm sm:text-base shadow-sm"
+                  className="btn-toy inline-flex items-center gap-2 px-6 py-3.5 bg-sky-600 hover:bg-sky-700 border-sky-800 text-white text-sm sm:text-base shadow-sm"
                 >
                   <UserPlus className="w-5 h-5" />
                   <span>Tạo tài khoản miễn phí</span>
@@ -203,7 +203,7 @@ export default function LandingPage({
             return (
               <div
                 key={item.title}
-                className="bg-white/95 border-2 border-amber-100 rounded-3xl p-6 shadow-storybook space-y-3 text-center sm:text-left"
+                className="bg-white/95 border border-slate-200/90 rounded-3xl p-6 shadow-storybook space-y-3 text-center sm:text-left"
               >
                 <div
                   className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto sm:mx-0 ${item.tone}`}
@@ -220,10 +220,10 @@ export default function LandingPage({
         </section>
 
         {/* Single Compact Friendly Trust Strip */}
-        <section className="bg-white/90 border-2 border-emerald-200 rounded-3xl px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs sm:text-sm font-extrabold text-emerald-900">
+        <section className="bg-white/95 border border-sky-200 rounded-3xl px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs sm:text-sm font-extrabold text-slate-800">
           {TRUST_ITEMS.map((text) => (
             <span key={text} className="inline-flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+              <Check className="w-4 h-4 text-sky-600 shrink-0" />
               <span>{text}</span>
             </span>
           ))}
