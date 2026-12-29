@@ -54,3 +54,10 @@ dist/
 ogk-public-key.txt
 graphify-out/
 docs/evidence/*.render.html
+
+# Internal drafts & unrelated local folders (excluded from submission repo)
+freelance-radar/
+docs/advisor/
+docs/DEMO_VIDEO_SCRIPT.md
+docs/OpenGuard Kids *.pdf
+
