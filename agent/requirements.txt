@@ -10,5 +10,6 @@ requests>=2.31.0
 tzdata>=2024.1
 urllib3>=2.0.0
 websockets>=14.0
+pywin32>=306; sys_platform == "win32"
 pytest>=8.0.0
 pytest-asyncio>=0.23.0

@@ -227,7 +227,7 @@ def two_tenant_world(client, db_session):
         device_id=device_a.id,
         child_id=child_a.id,
         type="blocked_domain",
-        subject="pornhub.com",
+        subject="blocked-demo.example",
         duration_sec=0,
         policy_id=policy_a.id,
     )

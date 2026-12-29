@@ -51,12 +51,12 @@ NT6_MANDATORY_ALLOWLIST: Tuple[str, ...] = (
 # Representative domain sets per policy web category.
 CATEGORY_DOMAINS: Dict[str, Tuple[str, ...]] = {
     "adult": (
-        "pornhub.com",
-        "xvideos.com",
-        "xnxx.com",
-        "xhamster.com",
-        "redtube.com",
-        "onlyfans.com",
+        "adult-sim-1.example",
+        "adult-sim-2.example",
+        "adult-sim-3.example",
+        "restricted-sim-1.example",
+        "restricted-sim-2.example",
+        "restricted-sim-3.example",
     ),
     "gambling": (
         "bet365.com",

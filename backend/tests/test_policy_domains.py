@@ -73,7 +73,7 @@ class TestPolicyDomainPersistence:
         headers, child_id = _setup_parent_child(client, "dom-create@example.com")
         resp = client.post(
             f"/children/{child_id}/policies",
-            json=_policy_payload(child_id, blocked_domains=["pornhub.com", "example.com/path"],
+            json=_policy_payload(child_id, blocked_domains=["blocked-demo.example", "example.com/path"],
                                 allowed_domains=["khanacademy.org"]),
             headers=headers,
         )
@@ -82,13 +82,13 @@ class TestPolicyDomainPersistence:
 
         resp = client.post(
             f"/children/{child_id}/policies",
-            json=_policy_payload(child_id, blocked_domains=["pornhub.com", "xnxx.com"],
+            json=_policy_payload(child_id, blocked_domains=["blocked-demo.example", "blocked-demo-2.example"],
                                 allowed_domains=["khanacademy.org"]),
             headers=headers,
         )
         assert resp.status_code == 201
         data = resp.json()
-        assert data["blocked_domains"] == ["pornhub.com", "xnxx.com"]
+        assert data["blocked_domains"] == ["blocked-demo.example", "blocked-demo-2.example"]
         assert data["allowed_domains"] == ["khanacademy.org"]
 
         # Activate it so it becomes the active policy, then GET active returns domains.
@@ -96,7 +96,7 @@ class TestPolicyDomainPersistence:
         active = client.get(f"/children/{child_id}/policies/active", headers=headers)
         assert active.status_code == 200
         pol = active.json()["policy"]
-        assert "pornhub.com" in pol["blocked_domains"]
+        assert "blocked-demo.example" in pol["blocked_domains"]
         assert "khanacademy.org" in pol["allowed_domains"]
 
     def test_patch_policy_replaces_domains(self, client, db_session):
@@ -184,7 +184,7 @@ class TestAgentPolicyIncludesDomains:
             schedule_matrix_json=schedule_matrix,
             app_rules_json=[],
             blocked_web_categories_json=[],
-            blocked_domains_json=["pornhub.com", "xnxx.com"],
+            blocked_domains_json=["blocked-demo.example", "blocked-demo-2.example"],
             allowed_domains_json=["khanacademy.org"],
             safe_search_enabled=True,
             created_by_parent_id=parent.id,
@@ -198,7 +198,7 @@ class TestAgentPolicyIncludesDomains:
         )
         assert resp.status_code == 200
         body = resp.json()
-        assert body["policy"]["blocked_domains"] == ["pornhub.com", "xnxx.com"]
+        assert body["policy"]["blocked_domains"] == ["blocked-demo.example", "blocked-demo-2.example"]
         assert body["policy"]["allowed_domains"] == ["khanacademy.org"]
 
         # The signed canonical payload must include the domain fields so the
@@ -207,7 +207,7 @@ class TestAgentPolicyIncludesDomains:
         expected_checksum = hashlib.sha256(canonical.encode()).hexdigest()
         assert body["checksum"] == expected_checksum
         # And the canonical JSON actually contains the domains.
-        assert "pornhub.com" in canonical
+        assert "blocked-demo.example" in canonical
         assert "khanacademy.org" in canonical
 
 
