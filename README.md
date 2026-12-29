@@ -2,6 +2,9 @@
 
 **OpenGuard Kids** is a privacy-first, transparent parental-control system for Windows computers. Instead of secretly spying on children (no screenshots, no keylogging, no full URL history), it helps families set healthy screen-time schedules, filter harmful websites, and communicate openly.
 
+> **🎬 Video Demo (Full 8 Features — Parent Dashboard + Real Windows 10 VMware):**  
+> https://youtu.be/5eMiqC0Vu-g
+
 It has three clean modules:
 - **Parent Dashboard (`dashboard/`):** Friendly React + Vite web app where parents manage screen time, 7×48 weekly schedules, app/web rules, real-time lock/pause/bonus controls, and reports.
 - **Backend API (`backend/`):** FastAPI + SQLite/Alembic server with Argon2id auth, CSRF protection, Ed25519 signed policies, AES-GCM encrypted sensitive fields, and WebSocket urgent command delivery (`<5s`).

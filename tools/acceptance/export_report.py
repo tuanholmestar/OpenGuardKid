@@ -279,7 +279,8 @@ def markdown_to_html(md_text: str, diagrams: dict[str, Path]) -> str:
             if not in_ul:
                 out.append("<ul>")
                 in_ul = True
-            out.append(f"<li>{inline_fmt(re.sub(r'^[-*]\s+', '', line.strip()))}</li>")
+            item_text = re.sub(r"^[-*]\s+", "", line.strip())
+            out.append(f"<li>{inline_fmt(item_text)}</li>")
             continue
         else:
             flush_ul()

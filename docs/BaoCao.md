@@ -23,8 +23,8 @@ Thành phố Hồ Chí Minh — Tháng 12/2026
 | **Đơn vị** | Khoa Công nghệ Thông tin — Trường ĐH Khoa học Tự nhiên, ĐHQG-HCM (HCMUS) |
 | **Quy mô nhóm** | 03 sinh viên (Windows Agent · Backend & Bảo mật · Dashboard & Giao diện) |
 | **Link mã nguồn (GitHub)** | `https://github.com/tuanholmestar/OpenGuardKid` |
-| **Nhánh kiểm chứng** | `feature/requirements-completion` (cập nhật 28/12/2026) |
-| **Link Video Demo (YouTube)** | `[DÁN LINK YOUTUBE VIDEO DEMO 5–7 PHÚT CÓ HÌNH SINH VIÊN THUYẾT TRÌNH TẠI ĐÂY]` |
+| **Nhánh kiểm chứng** | `develop` & `main` (cập nhật 29/12/2026) |
+| **Link Video Demo (YouTube)** | `https://youtu.be/5eMiqC0Vu-g` (6 phút 27 giây — Demo đầy đủ 8 chức năng trên máy ảo Windows 10 thật) |
 | **Nền tảng & Công nghệ** | Windows 10/11 (x64) · Python 3.11+ · FastAPI · SQLAlchemy · Alembic · SQLite (WAL) · Uvicorn · pywin32/psutil · React 18 · Vite 5 · Tailwind CSS |
 
 ## Bảng phân công & Tự đánh giá đóng góp (03 thành viên)
